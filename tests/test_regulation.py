@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
@@ -18,6 +19,7 @@ from radar.regulation import (
     EmbeddingError,
     GigaChatEmbedder,
     LocalHashEmbedder,
+    LocalOnnxEmbedder,
     RegulationIndexingError,
     RegulationParseError,
     RegulationStore,
@@ -223,6 +225,97 @@ def test_gigachat_embedder_wraps_errors_and_requires_credentials(
     bad_count_embedder = GigaChatEmbedder(client=ShortResponseClient(), model="Embeddings")
     with pytest.raises(EmbeddingError, match="вместо ожидаемых 2"):
         bad_count_embedder.embed_texts(["раз", "два"])
+
+
+def test_local_onnx_embedder_prefixes_masked_mean_pooling_and_l2_norm() -> None:
+    seen_texts: list[list[str]] = []
+
+    class FakeTokenizer:
+        def encode_batch(self, texts: list[str]) -> list[SimpleNamespace]:
+            seen_texts.append(list(texts))
+            # Второй токен у первой строки — реальный, у второй — padding (mask=0).
+            results = []
+            for idx, _ in enumerate(texts):
+                if idx % 2 == 0:
+                    results.append(
+                        SimpleNamespace(ids=[10, 20], attention_mask=[1, 1], type_ids=[0, 0])
+                    )
+                else:
+                    results.append(
+                        SimpleNamespace(ids=[10, 1], attention_mask=[1, 0], type_ids=[0, 0])
+                    )
+            return results
+
+    class FakeOnnxSession:
+        def get_inputs(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(name="input_ids"),
+                SimpleNamespace(name="attention_mask"),
+                SimpleNamespace(name="token_type_ids"),
+            ]
+
+        def run(self, _output_names, feed: dict[str, np.ndarray]) -> list[np.ndarray]:
+            batch_size = feed["input_ids"].shape[0]
+            # Для каждого элемента: токен 0 = [3.0, 4.0], токен 1 = [999.0, -999.0] или [3.0, 4.0].
+            out = np.zeros((batch_size, 2, 2), dtype=np.float32)
+            for idx in range(batch_size):
+                if feed["attention_mask"][idx, 1] == 0:
+                    # Огромные значения в padding-позиции обязаны быть обнулены маской!
+                    out[idx, 0] = [3.0, 4.0]
+                    out[idx, 1] = [999.0, -999.0]
+                else:
+                    out[idx, 0] = [3.0, 0.0]
+                    out[idx, 1] = [3.0, 8.0]  # среднее = [3.0, 4.0] -> L2 = [0.6, 0.8]
+            return [out]
+
+    embedder = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        batch_size=2,
+        session=FakeOnnxSession(),
+        tokenizer=FakeTokenizer(),
+    )
+
+    doc_vecs = embedder.embed_documents(["пункт 1", "passage: пункт 2", "пункт 3"])
+    query_vec = embedder.embed_query("изменение формы")
+
+    assert embedder.model_name == "Xenova/multilingual-e5-small"
+    # Проверили батчинг (2 + 1) и отсутствие двойного префикса 'passage: '
+    assert seen_texts == [
+        ["passage: пункт 1", "passage: пункт 2"],
+        ["passage: пункт 3"],
+        ["query: изменение формы"],
+    ]
+    # И для полного, и для padded-примера mean pooling + L2 дают [0.6, 0.8]
+    for vec in [*doc_vecs, query_vec]:
+        assert vec == pytest.approx([0.6, 0.8], abs=1e-6)
+
+
+def test_store_uses_asymmetric_embed_documents_and_embed_query() -> None:
+    calls: list[str] = []
+
+    class TrackingEmbedder:
+        model_name = "tracking-e5"
+
+        def __init__(self) -> None:
+            self._base = LocalHashEmbedder(model_name=self.model_name)
+
+        def embed_texts(self, texts):
+            calls.append("embed_texts")
+            return self._base.embed_texts(texts)
+
+        def embed_documents(self, texts):
+            calls.append("embed_documents")
+            return self._base.embed_texts(texts)
+
+        def embed_query(self, query: str):
+            calls.append("embed_query")
+            return self._base.embed_texts([query])[0]
+
+    store = RegulationStore.in_memory(embedder=TrackingEmbedder())
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+    store.search("ежемесячный отчёт", top_k=1)
+
+    assert calls == ["embed_documents", "embed_query"]
 
 
 # ---------------------------------------------------------------------------

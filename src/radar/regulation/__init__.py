@@ -4,6 +4,7 @@ from radar.regulation.embeddings import (
     EmbeddingError,
     GigaChatEmbedder,
     LocalHashEmbedder,
+    LocalOnnxEmbedder,
     TextEmbedder,
 )
 from radar.regulation.parser import (
@@ -30,6 +31,7 @@ __all__ = [
     "EmbeddingError",
     "GigaChatEmbedder",
     "LocalHashEmbedder",
+    "LocalOnnxEmbedder",
     "RegulationIndexingError",
     "RegulationParseError",
     "RegulationStatus",

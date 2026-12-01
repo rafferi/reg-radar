@@ -152,7 +152,7 @@ class RegulationStore:
                 f"Пункт {clause.clause_id}. {clause.process}\n{clause.text}"
                 for clause in clauses
             ]
-            vectors = self._embedder.embed_texts(texts_to_embed)
+            vectors = self._embed_documents(texts_to_embed)
             if len(vectors) != len(clauses):
                 raise RegulationIndexingError(
                     f"Ожидалось {len(clauses)} векторов, получено {len(vectors)}."
@@ -276,14 +276,14 @@ class RegulationStore:
                 f"моделью '{target.embedding_model}', а поиск запущен с '{self._embedder.model_name}'."
             )
 
-        query_vectors = self._embedder.embed_texts([cleaned_query])
+        query_vector = self._embed_query(cleaned_query)
         collection = self._client.get_collection(name=target.collection_name)
         available = collection.count()
         if available == 0:
             return []
 
         raw = collection.query(
-            query_embeddings=[query_vectors[0]],
+            query_embeddings=[query_vector],
             n_results=min(top_k, available),
             include=["documents", "metadatas", "distances"],
         )
@@ -307,6 +307,18 @@ class RegulationStore:
                 )
             )
         return hits
+
+    def _embed_documents(self, texts: list[str]) -> list[list[float]]:
+        embed_docs = getattr(self._embedder, "embed_documents", None)
+        if callable(embed_docs):
+            return embed_docs(texts)
+        return self._embedder.embed_texts(texts)
+
+    def _embed_query(self, query: str) -> list[float]:
+        embed_q = getattr(self._embedder, "embed_query", None)
+        if callable(embed_q):
+            return embed_q(query)
+        return self._embedder.embed_texts([query])[0]
 
     def _delete_collection_if_exists(self, collection_name: str) -> None:
         try:

@@ -1,11 +1,13 @@
-"""Адаптер генерации векторных представлений (эмбеддингов) для RAG (Issue #2).
+"""Адаптеры генерации векторных представлений (эмбеддингов) для RAG (Issue #2).
 
-Зачем выносить эмбеддинги в отдельный файл:
-1. В бою используется `GigaChatEmbedder` (через официальный SDK Сбера).
-2. В локальных тестах (`pytest`) и при разработке без ключа используется
-   `LocalHashEmbedder` — быстрый, детерминированный и без запросов в сеть.
-3. Оба класса подчиняются общему интерфейсу `TextEmbedder`, поэтому хранилище
-   `RegulationStore` не зависит от конкретной реализации.
+В проекте есть три взаимозаменяемые реализации общего контракта `TextEmbedder`:
+1. `LocalOnnxEmbedder` — бесплатная локальная нейросеть для русского языка
+   (`Xenova/multilingual-e5-small`, квантованный ONNX ~113 МБ, без PyTorch).
+   Работает прямо поверх `onnxruntime` и `tokenizers`, кэшируется в `data/local/models`.
+2. `GigaChatEmbedder` — облачный адаптер через официальный GigaChat API Сбера
+   (готов к работе, если на аккаунте активирован пакет токенов `Embeddings`).
+3. `LocalHashEmbedder` — мгновенный детерминированный эмбеддер на символьных n-граммах
+   для быстрых юнит-тестов (`pytest`) без загрузки весов и без сети.
 """
 
 from __future__ import annotations
@@ -14,12 +16,18 @@ from collections.abc import Sequence
 import hashlib
 import math
 import os
+from pathlib import Path
 import re
 from typing import Any, Protocol
 
 from gigachat import GigaChat
+import numpy as np
 
 _TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
+
+DEFAULT_ONNX_REPO_ID = "Xenova/multilingual-e5-small"
+DEFAULT_ONNX_MODEL_FILE = "onnx/model_quantized.onnx"
+DEFAULT_ONNX_TOKENIZER_FILE = "tokenizer.json"
 
 
 class EmbeddingError(RuntimeError):
@@ -37,6 +45,191 @@ class TextEmbedder(Protocol):
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         """Преобразовать список строк в список числовых векторов одинаковой размерности."""
         ...
+
+
+class LocalOnnxEmbedder:
+    """Локальный нейросетевой эмбеддер на ONNX Runtime (по умолчанию `multilingual-e5-small`).
+
+    Почему именно этот вариант:
+    - не требует установки тяжёлого PyTorch (использует `onnxruntime` + `tokenizers`,
+      которые уже установлены вместе с `chromadb`);
+    - отлично понимает смысл и синонимы русского текста;
+    - для семейства моделей E5 автоматически добавляет асимметричные префиксы
+      `passage: ` при индексации пунктов и `query: ` при поиске;
+    - делает mean pooling с учётом `attention_mask` и L2-нормализацию под косинусную метрику;
+    - после первого скачивания в `data/local/models` работает полностью офлайн.
+    """
+
+    def __init__(
+        self,
+        *,
+        repo_id: str | None = None,
+        model_filename: str = DEFAULT_ONNX_MODEL_FILE,
+        tokenizer_filename: str = DEFAULT_ONNX_TOKENIZER_FILE,
+        cache_dir: str | Path | None = None,
+        max_length: int = 512,
+        batch_size: int = 16,
+        use_e5_prefixes: bool | None = None,
+        local_files_only: bool = False,
+        model_name: str | None = None,
+        session: Any | None = None,
+        tokenizer: Any | None = None,
+    ) -> None:
+        if max_length <= 0:
+            raise ValueError("max_length должен быть положительным целым числом.")
+        if batch_size <= 0:
+            raise ValueError("batch_size должен быть положительным целым числом.")
+
+        self._repo_id = (repo_id or os.getenv("RADAR_ONNX_MODEL") or DEFAULT_ONNX_REPO_ID).strip()
+        self._model_filename = model_filename
+        self._tokenizer_filename = tokenizer_filename
+        self._max_length = max_length
+        self._batch_size = batch_size
+        self._local_files_only = local_files_only
+        self._model_name = model_name or self._repo_id
+
+        if use_e5_prefixes is None:
+            self._use_e5_prefixes = "e5" in self._repo_id.lower()
+        else:
+            self._use_e5_prefixes = use_e5_prefixes
+
+        if cache_dir is not None:
+            self._cache_dir = Path(cache_dir)
+        else:
+            env_models_dir = os.getenv("RADAR_MODELS_DIR")
+            if env_models_dir:
+                self._cache_dir = Path(env_models_dir)
+            else:
+                data_dir = Path(os.getenv("RADAR_DATA_DIR", "data/local"))
+                self._cache_dir = data_dir / "models"
+
+        # Ленивая загрузка: модель и токенизатор загружаются при первом реальном вызове,
+        # либо подставляются готовыми объектами в юнит-тестах.
+        self._session = session
+        self._tokenizer = tokenizer
+        self._input_names: set[str] | None = None
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def cache_dir(self) -> Path:
+        return self._cache_dir
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        """Закодировать пункты регламента (с префиксом `passage: ` для E5)."""
+        prepared = [self._apply_prefix(str(text), prefix="passage: ") for text in texts]
+        return self._encode_prepared(prepared)
+
+    def embed_query(self, query: str) -> list[float]:
+        """Закодировать поисковый запрос публикации (с префиксом `query: ` для E5)."""
+        prepared = self._apply_prefix(str(query), prefix="query: ")
+        return self._encode_prepared([prepared])[0]
+
+    def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        """Универсальный метод контракта `TextEmbedder` (по умолчанию как документы)."""
+        return self.embed_documents(texts)
+
+    def _apply_prefix(self, text: str, *, prefix: str) -> str:
+        if not self._use_e5_prefixes:
+            return text
+        lowered = text.lstrip().lower()
+        if lowered.startswith(("passage:", "query:")):
+            return text
+        return f"{prefix}{text}"
+
+    def _ensure_loaded(self) -> None:
+        if self._session is not None and self._tokenizer is not None:
+            if self._input_names is None:
+                self._input_names = {inp.name for inp in self._session.get_inputs()}
+            return
+
+        try:
+            # Отключаем шумное предупреждение о симлинках в Windows при кэшировании HF Hub.
+            os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+            import onnxruntime as ort
+            from huggingface_hub import hf_hub_download
+            from tokenizers import Tokenizer
+
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            model_path = hf_hub_download(
+                repo_id=self._repo_id,
+                filename=self._model_filename,
+                cache_dir=str(self._cache_dir),
+                local_files_only=self._local_files_only,
+            )
+            tokenizer_path = hf_hub_download(
+                repo_id=self._repo_id,
+                filename=self._tokenizer_filename,
+                cache_dir=str(self._cache_dir),
+                local_files_only=self._local_files_only,
+            )
+
+            tokenizer = Tokenizer.from_file(tokenizer_path)
+            tokenizer.enable_truncation(max_length=self._max_length)
+            pad_token, pad_id = _resolve_pad_token(tokenizer)
+            tokenizer.enable_padding(pad_id=pad_id, pad_token=pad_token)
+
+            session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+            self._tokenizer = tokenizer
+            self._session = session
+            self._input_names = {inp.name for inp in session.get_inputs()}
+        except Exception as exc:  # noqa: BLE001 — оборачиваем сбои загрузки весов/ONNX
+            raise EmbeddingError(
+                f"Не удалось загрузить локальную ONNX-модель '{self._repo_id}': {exc}"
+            ) from exc
+
+    def _encode_prepared(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+
+        self._ensure_loaded()
+        assert self._session is not None
+        assert self._tokenizer is not None
+        assert self._input_names is not None
+
+        all_vectors: list[list[float]] = []
+        try:
+            for start in range(0, len(texts), self._batch_size):
+                batch = texts[start : start + self._batch_size]
+                encodings = self._tokenizer.encode_batch(batch)
+
+                input_ids = np.asarray([enc.ids for enc in encodings], dtype=np.int64)
+                attention_mask = np.asarray(
+                    [enc.attention_mask for enc in encodings], dtype=np.int64
+                )
+
+                feed: dict[str, np.ndarray] = {
+                    "input_ids": input_ids,
+                    "attention_mask": attention_mask,
+                }
+                if "token_type_ids" in self._input_names:
+                    feed["token_type_ids"] = np.asarray(
+                        [enc.type_ids for enc in encodings], dtype=np.int64
+                    )
+
+                outputs = self._session.run(None, feed)
+                token_embeddings = np.asarray(outputs[0], dtype=np.float32)
+
+                # Mean pooling по реальным токенам (игнорируем padding через attention_mask).
+                mask_expanded = attention_mask[:, :, np.newaxis].astype(np.float32)
+                summed = np.sum(token_embeddings * mask_expanded, axis=1)
+                counts = np.clip(np.sum(mask_expanded, axis=1), a_min=1e-9, a_max=None)
+                pooled = summed / counts
+
+                # L2-нормализация, чтобы косинусное расстояние в Chroma работало точно.
+                norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+                normalized = pooled / np.clip(norms, a_min=1e-12, a_max=None)
+                all_vectors.extend(normalized.tolist())
+        except EmbeddingError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise EmbeddingError(
+                f"Ошибка вычисления эмбеддингов локальной ONNX-моделью '{self._model_name}': {exc}"
+            ) from exc
+
+        return all_vectors
 
 
 class GigaChatEmbedder:
@@ -79,6 +272,12 @@ class GigaChatEmbedder:
     @property
     def model_name(self) -> str:
         return self._model
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self.embed_texts(texts)
+
+    def embed_query(self, query: str) -> list[float]:
+        return self.embed_texts([query])[0]
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
@@ -123,8 +322,8 @@ class GigaChatEmbedder:
 class LocalHashEmbedder:
     """Локальный детерминированный эмбеддер на символьных n-граммах и словах.
 
-    Нужен для автотестов (`pytest`) и офлайн-разработки без траты квоты GigaChat:
-    - не скачивает веса из интернета и работает за миллисекунды;
+    Нужен для мгновенных автотестов (`pytest`) без загрузки нейросети и без сети:
+    - работает за миллисекунды;
     - благодаря 4-граммам и замене `ё` -> `е` хорошо ловит похожие русские слова
       в разных падежах (например, «отчёт» / «отчёта» / «отчётности»);
     - возвращает L2-нормированные векторы для косинусного расстояния в Chroma.
@@ -139,6 +338,12 @@ class LocalHashEmbedder:
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
+        return self.embed_texts(texts)
+
+    def embed_query(self, query: str) -> list[float]:
+        return self.embed_texts([query])[0]
 
     def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
         return [self._embed_one(text) for text in texts]
@@ -178,3 +383,12 @@ class LocalHashEmbedder:
                 features.append((f"g3:{word}", 1.0))
 
         return features
+
+
+def _resolve_pad_token(tokenizer: Any) -> tuple[str, int]:
+    """Определить токен выравнивания (padding) из словаря токенизатора."""
+    for candidate in ("<pad>", "[PAD]", "<|pad|>"):
+        token_id = tokenizer.token_to_id(candidate)
+        if token_id is not None:
+            return candidate, int(token_id)
+    return "[PAD]", 0
