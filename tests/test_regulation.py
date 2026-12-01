@@ -1,0 +1,397 @@
+"""Автотесты модуля загрузки, версионирования и поиска регламента (Issue #2).
+
+Все тексты регламентов в этом файле — учебные синтетические фикстуры,
+построенные по примеру из `architecture.md` (не являются закрытыми документами).
+Вызовы GigaChat в юнит-тестах замоканы и не расходуют квоту API.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from radar.regulation import (
+    Clause,
+    EmbeddingError,
+    GigaChatEmbedder,
+    LocalHashEmbedder,
+    RegulationIndexingError,
+    RegulationParseError,
+    RegulationStore,
+    RegulationStoreError,
+    compute_content_hash,
+    extract_regulation_title,
+    parse_regulation_markdown,
+)
+
+# Учебный синтетический регламент — редакция 1 (для автотестов Issue #2).
+SYNTHETIC_REGULATION_V1 = """# Учебный регламент финансовой отчётности
+
+## 4. Ежемесячная отчётность
+
+### 4.1. Сбор первичных данных
+Бухгалтер сверяет реестр кассовых операций до 10:00 рабочего дня.
+
+### 4.2 Подготовка ежемесячного отчёта
+Бухгалтер готовит выгрузку по утверждённому перечню полей.
+"""
+
+# Учебный синтетический регламент — редакция 2 (изменён п. 4.2 и добавлен п. 4.3).
+SYNTHETIC_REGULATION_V2 = """# Учебный регламент финансовой отчётности
+
+## 4. Ежемесячная отчётность
+
+### 4.1. Сбор первичных данных
+Бухгалтер сверяет реестр кассовых операций до 10:00 рабочего дня.
+
+### 4.2 Подготовка ежемесячного отчёта
+Бухгалтер готовит выгрузку по обновлённому перечню полей с учётом поля «Вид операции».
+
+### 4.3 Контроль отправки отчёта в Банк России
+Главный бухгалтер проверяет контрольные суммы и подтверждает отправку отчёта в Банк России.
+"""
+
+
+# ---------------------------------------------------------------------------
+# 1. Pydantic-схемы (schemas.py)
+# ---------------------------------------------------------------------------
+
+
+def test_clause_strips_whitespace_and_is_immutable() -> None:
+    clause = Clause(
+        clause_id="  4.2 ",
+        process="  Подготовка отчёта \n",
+        text="\n  Точный текст пункта.  \n",
+    )
+    assert clause.clause_id == "4.2"
+    assert clause.process == "Подготовка отчёта"
+    assert clause.text == "Точный текст пункта."
+
+    with pytest.raises(ValidationError):
+        clause.text = "Попытка изменить текст"  # type: ignore[misc]
+
+
+def test_clause_rejects_blank_fields() -> None:
+    with pytest.raises(ValidationError):
+        Clause(clause_id="   ", process="Процесс", text="Текст")
+
+    with pytest.raises(ValidationError):
+        Clause(clause_id="4.2", process="Процесс", text="   \n\t  ")
+
+
+# ---------------------------------------------------------------------------
+# 2. Парсер Markdown (parser.py)
+# ---------------------------------------------------------------------------
+
+
+def test_parser_handles_headings_lists_and_code_blocks() -> None:
+    markdown = """# Учебный регламент
+
+## 4. Ежемесячная отчётность
+
+### 4.1. Сбор данных
+Сверка реестра до 10:00.
+
+### п. 4.2 — Подготовка ежемесячного отчёта
+Бухгалтер выполняет шаги:
+1. Проверяет перечень полей.
+2. Формирует файл выгрузки.
+
+```text
+# Это комментарий внутри блока кода, а не заголовок
+field = operation_type
+```
+"""
+    assert extract_regulation_title(markdown) == "Учебный регламент"
+
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2"]
+    assert clauses[0].process == "Сбор данных"
+    assert clauses[1].process == "Подготовка ежемесячного отчёта"
+    assert "1. Проверяет перечень полей." in clauses[1].text
+    assert "2. Формирует файл выгрузки." in clauses[1].text
+    assert "# Это комментарий внутри блока кода" in clauses[1].text
+
+
+def test_parser_handles_inline_numbered_clauses_and_section_inheritance() -> None:
+    markdown = """# Учебный регламент
+
+## Подготовка ежемесячного отчёта
+
+4.1. Сбор первичных документов до 10:00.
+
+**4.2.** Бухгалтер готовит выгрузку по утверждённому перечню полей.
+При расхождениях уведомляет руководителя.
+
+### 4.3
+Проверка контрольных сумм перед отправкой.
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2", "4.3"]
+    assert all(c.process == "Подготовка ежемесячного отчёта" for c in clauses)
+    assert "При расхождениях уведомляет руководителя." in clauses[1].text
+    assert clauses[2].text == "Проверка контрольных сумм перед отправкой."
+
+
+def test_compute_content_hash_normalizes_line_endings() -> None:
+    windows_text = "# Регламент\r\n## 1.1 Пункт\r\nТекст.\r\n"
+    linux_text = "# Регламент\n## 1.1 Пункт\nТекст.\n"
+    assert compute_content_hash(windows_text) == compute_content_hash(linux_text)
+
+
+@pytest.mark.parametrize(
+    ("bad_markdown", "expected_fragment"),
+    [
+        ("   \n\t ", "пуст"),
+        ("# Заголовок\nОбычный текст без номеров пунктов.", "не найдено"),
+        ("## 4.1 Первый\nТекст 1\n## 4.1 Второй\nТекст 2", "дубликат"),
+        ("## 4.1 Пустой\n\n## 4.2 Непустой\nТекст", "не содержит текста"),
+        ("## 4.1 Нормальный\nТекст\n## 4.2 Пустой в конце\n", "не содержит текста"),
+    ],
+    ids=["blank", "no_clauses", "duplicate_id", "empty_clause", "trailing_empty"],
+)
+def test_parser_raises_on_invalid_markdown(bad_markdown: str, expected_fragment: str) -> None:
+    with pytest.raises(RegulationParseError, match=expected_fragment):
+        parse_regulation_markdown(bad_markdown)
+
+
+# ---------------------------------------------------------------------------
+# 3. Адаптеры эмбеддингов (embeddings.py)
+# ---------------------------------------------------------------------------
+
+
+def test_local_hash_embedder_is_deterministic_and_normalizes_yo() -> None:
+    embedder = LocalHashEmbedder(dimensions=128)
+    v1, v2, v_punct = embedder.embed_texts(
+        ["Ежемесячный отчёт", "ежемесячный отчет", "!!! ---"]
+    )
+    assert len(v1) == 128
+    assert v1 == v2
+    assert sum(x * x for x in v1) == pytest.approx(1.0, abs=1e-6)
+    assert sum(x * x for x in v_punct) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_gigachat_embedder_batches_and_sorts_response_with_mock_client() -> None:
+    calls: list[tuple[list[str], str]] = []
+
+    class FakeGigaChatClient:
+        def embeddings(self, texts: list[str], model: str) -> SimpleNamespace:
+            calls.append((list(texts), model))
+            # Возвращаем элементы в обратном порядке index, чтобы проверить сортировку.
+            data = [
+                SimpleNamespace(index=idx, embedding=[float(idx + 1), float(len(text))])
+                for idx, text in reversed(list(enumerate(texts)))
+            ]
+            return SimpleNamespace(data=data)
+
+    embedder = GigaChatEmbedder(
+        client=FakeGigaChatClient(),
+        model="Embeddings",
+        batch_size=2,
+    )
+    vectors = embedder.embed_texts(["aa", "bbb", "cccc"])
+
+    assert embedder.model_name == "Embeddings"
+    assert len(calls) == 2
+    assert calls[0] == (["aa", "bbb"], "Embeddings")
+    assert calls[1] == (["cccc"], "Embeddings")
+    assert vectors == [[1.0, 2.0], [2.0, 3.0], [1.0, 4.0]]
+
+
+def test_gigachat_embedder_wraps_errors_and_requires_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS", raising=False)
+    with pytest.raises(EmbeddingError, match="GIGACHAT_CREDENTIALS"):
+        GigaChatEmbedder()
+
+    class BrokenClient:
+        def embeddings(self, texts: list[str], model: str) -> SimpleNamespace:
+            raise TimeoutError("Read timed out")
+
+    embedder = GigaChatEmbedder(client=BrokenClient(), model="Embeddings")
+    with pytest.raises(EmbeddingError, match="Read timed out"):
+        embedder.embed_texts(["проверка"])
+
+    class ShortResponseClient:
+        def embeddings(self, texts: list[str], model: str) -> SimpleNamespace:
+            return SimpleNamespace(data=[SimpleNamespace(index=0, embedding=[1.0, 0.0])])
+
+    bad_count_embedder = GigaChatEmbedder(client=ShortResponseClient(), model="Embeddings")
+    with pytest.raises(EmbeddingError, match="вместо ожидаемых 2"):
+        bad_count_embedder.embed_texts(["раз", "два"])
+
+
+# ---------------------------------------------------------------------------
+# 4. Версионированное хранилище Chroma (store.py) — критерий приёмки Issue #2
+# ---------------------------------------------------------------------------
+
+
+def test_two_versions_switch_active_while_preserving_old_version_references() -> None:
+    """Критерий приёмки specs/02-regulation.md:
+    загрузить две редакции -> новая доступна поиску, старая карточка ссылается на прежнюю.
+    """
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+
+    # Загрузка редакции 1
+    v1 = store.upload_markdown(
+        SYNTHETIC_REGULATION_V1,
+        version="training-v1",
+        source_filename="regulation_v1.md",
+    )
+    assert v1.status == "active"
+    assert v1.is_active is True
+    assert v1.embedding_model == "local-hash-v1"
+    assert store.get_active_version() is not None
+    assert store.get_active_version().version == "training-v1"
+
+    v1_hits = store.search(
+        "В ежемесячный отчёт добавлено новое поле выгрузки",
+        top_k=5,  # Специально больше числа пунктов (2), чтобы проверить безопасное ограничение.
+    )
+    assert len(v1_hits) == 2
+    assert v1_hits[0].clause_id == "4.2"
+    assert v1_hits[0].regulation_version == "training-v1"
+    assert v1_hits[0].text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+
+    # Загрузка редакции 2
+    v2 = store.upload_markdown(
+        SYNTHETIC_REGULATION_V2,
+        version="training-v2",
+        source_filename="regulation_v2.md",
+    )
+    assert v2.status == "active"
+    assert v2.is_active is True
+    assert store.get_active_version().version == "training-v2"
+
+    # Старая редакция стала inactive, но не пропала из реестра
+    v1_after = store.get_version("training-v1")
+    assert v1_after is not None
+    assert v1_after.status == "inactive"
+    assert v1_after.is_active is False
+
+    # Поиск по умолчанию идёт уже по новой версии v2 и находит новый пункт 4.3
+    v2_hits = store.search(
+        "Главный бухгалтер подтверждает отправку отчёта в Банк России",
+        top_k=2,
+    )
+    assert v2_hits[0].clause_id == "4.3"
+    assert v2_hits[0].regulation_version == "training-v2"
+
+    # Старая карточка, сохранённая с regulation_version='training-v1',
+    # по-прежнему получает старую формулировку пункта 4.2 и не видит 4.3.
+    old_42 = store.get_clause("training-v1", "4.2")
+    new_42 = store.get_clause("training-v2", "4.2")
+    assert old_42 is not None
+    assert new_42 is not None
+    assert old_42.text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+    assert "Вид операции" in new_42.text
+    assert store.get_clause("training-v1", "4.3") is None
+
+    # Явный поиск по исторической версии v1 тоже работает
+    historical_hits = store.search("перечень полей выгрузки", top_k=1, version="training-v1")
+    assert historical_hits[0].regulation_version == "training-v1"
+    assert historical_hits[0].clause_id == "4.2"
+    assert historical_hits[0].text == old_42.text
+
+
+def test_failed_indexing_keeps_previous_active_version_and_allows_retry() -> None:
+    class FlakyEmbedder:
+        model_name = "local-hash-v1"
+
+        def __init__(self) -> None:
+            self._delegate = LocalHashEmbedder(model_name=self.model_name)
+            self.should_fail = False
+
+        def embed_texts(self, texts):
+            if self.should_fail:
+                raise EmbeddingError("GigaChat API timeout")
+            return self._delegate.embed_texts(texts)
+
+    embedder = FlakyEmbedder()
+    store = RegulationStore.in_memory(embedder=embedder)
+
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+    embedder.should_fail = True
+
+    with pytest.raises(RegulationIndexingError, match="GigaChat API timeout"):
+        store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+
+    # API восстановился: проверяем, что прежняя версия v1 осталась активной и рабочей
+    embedder.should_fail = False
+    active = store.get_active_version()
+    assert active is not None and active.version == "training-v1"
+    assert store.search("ежемесячный отчёт", top_k=1)[0].regulation_version == "training-v1"
+
+    # Провальная версия зафиксирована со статусом failed и причиной
+    failed_v2 = store.get_version("training-v2")
+    assert failed_v2 is not None
+    assert failed_v2.status == "failed"
+    assert failed_v2.is_active is False
+    assert failed_v2.error_message is not None and "timeout" in failed_v2.error_message
+
+    # Поиск по failed-версии запрещён
+    with pytest.raises(RegulationStoreError, match="недоступна для поиска"):
+        store.search("отчёт", version="training-v2")
+
+    # После восстановления API ту же версию v2 можно успешно дозагрузить повторно
+    retried_v2 = store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+    assert retried_v2.status == "active"
+    assert store.get_active_version().version == "training-v2"
+
+
+def test_duplicate_version_id_is_rejected() -> None:
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    with pytest.raises(RegulationStoreError, match="уже существует"):
+        store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v1")
+
+
+def test_persistent_store_survives_restart_and_guards_embedding_model(tmp_path: Path) -> None:
+    data_dir = tmp_path / "regulation_data"
+
+    # Первый запуск: загружаем две версии на диск
+    store_first = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store_first.upload_markdown(SYNTHETIC_REGULATION_V1, version="редакция-1")
+    store_first.upload_markdown(SYNTHETIC_REGULATION_V2, version="редакция-2")
+    assert (data_dir / "versions.json").exists()
+
+    # Имитация перезапуска приложения: создаём новый RegulationStore на той же папке
+    store_restarted = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    assert [v.version for v in store_restarted.list_versions()] == ["редакция-1", "редакция-2"]
+    assert store_restarted.get_active_version().version == "редакция-2"
+    assert store_restarted.get_clause("редакция-1", "4.2") is not None
+
+    hits = store_restarted.search("отправка отчёта в Банк России", top_k=1)
+    assert hits[0].regulation_version == "редакция-2"
+    assert hits[0].clause_id == "4.3"
+
+    # Попытка искать другой моделью эмбеддингов должна быть явно остановлена
+    wrong_model_store = RegulationStore(
+        embedder=LocalHashEmbedder(model_name="other-embedding-model"),
+        persist_dir=data_dir,
+    )
+    with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
+        wrong_model_store.search("отчёт")
+
+
+def test_search_validation_and_empty_store_errors() -> None:
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+
+    with pytest.raises(RegulationStoreError, match="Нет активной версии"):
+        store.search("отчёт")
+
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    with pytest.raises(ValueError, match="не должен быть пустым"):
+        store.search("   ")
+
+    with pytest.raises(ValueError, match="положительным"):
+        store.search("отчёт", top_k=0)
+
+    with pytest.raises(RegulationStoreError, match="не найдена"):
+        store.search("отчёт", version="missing-v99")
