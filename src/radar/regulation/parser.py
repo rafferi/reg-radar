@@ -17,6 +17,12 @@ from radar.regulation.schemas import Clause
 # Заголовок Markdown: от 1 до 6 решёток, пробел и текст заголовка.
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*$")
 
+# Открывающие границы fenced-блоков кода по CommonMark:
+# - для обратных кавычек info-string не может содержать обратную кавычку (`);
+# - для тильд допустима любая info-string.
+_OPEN_BACKTICK_FENCE_RE = re.compile(r"^(`{3,})([^`]*)$")
+_OPEN_TILDE_FENCE_RE = re.compile(r"^(~{3,})(.*)$")
+
 # Номер пункта в заголовке, например:
 # - "4.2 Подготовка ежемесячного отчёта"
 # - "4.2.1 — Проверка полей"
@@ -87,12 +93,10 @@ def compute_content_hash(markdown_text: str) -> str:
 
 def extract_regulation_title(markdown_text: str) -> str | None:
     """Извлечь название регламента из первого заголовка первого уровня (`# ...`)."""
-    in_code_block = False
+    code_fence: tuple[str, int] | None = None
     for raw_line in markdown_text.splitlines():
-        if raw_line.lstrip().startswith(("```", "~~~")):
-            in_code_block = not in_code_block
-            continue
-        if in_code_block:
+        code_fence, is_code_line = _update_code_fence(raw_line, code_fence)
+        if is_code_line:
             continue
         match = _HEADING_RE.match(raw_line.strip())
         if match and len(match.group(1)) == 1:
@@ -105,9 +109,8 @@ def extract_regulation_title(markdown_text: str) -> str | None:
 def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     """Разобрать Markdown-текст регламента в список пронумерованных `Clause`.
 
-    Поддерживает два популярных формата оформления регламентов:
-    1. Заголовки с номерами пунктов (`## 4.2 Подготовка отчёта`, `### 4.2.1 ...`).
-    2. Заголовки разделов (`## Подготовка отчёта`) с пунктами в тексте (`4.2. Текст...`).
+    Поддерживает заголовки с номерами пунктов (`## 4.2 Подготовка отчёта`),
+    пункты в тексте (`4.2. Текст...`) и их смешанное сочетание в одном документе.
 
     Raises:
         RegulationParseError: если текст пуст, нет ни одного пронумерованного пункта,
@@ -123,7 +126,7 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     section_titles: dict[int, str] = {}
     document_title: str | None = None
     current_clause: _DraftClause | None = None
-    in_code_block = False
+    code_fence: tuple[str, int] | None = None
 
     def finalize_clause(draft: _DraftClause, *, allow_empty_container: bool) -> None:
         body = "\n".join(draft.lines).strip()
@@ -160,19 +163,15 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
         return section_titles[max(candidates)]
 
     for raw_line in normalized_text.splitlines():
+        # Учитываем символ и длину границы блока кода по правилам CommonMark:
+        # строка "```" внутри блока из "````" не закрывает его.
+        code_fence, is_code_line = _update_code_fence(raw_line, code_fence)
+        if is_code_line:
+            if current_clause is not None:
+                current_clause.lines.append(raw_line.rstrip())
+            continue
+
         stripped_left = raw_line.lstrip()
-
-        # Не путаем комментарии `# ...` внутри блоков кода ```...``` с заголовками Markdown.
-        if stripped_left.startswith(("```", "~~~")):
-            in_code_block = not in_code_block
-            if current_clause is not None:
-                current_clause.lines.append(raw_line.rstrip())
-            continue
-
-        if in_code_block:
-            if current_clause is not None:
-                current_clause.lines.append(raw_line.rstrip())
-            continue
 
         # 1. Проверяем, является ли строка заголовком Markdown (# .. ######).
         heading_match = _HEADING_RE.match(stripped_left)
@@ -216,37 +215,38 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             continue
 
         # 2. Проверяем, не начинается ли пронумерованный пункт прямо в тексте ("4.2. Текст...").
+        # Это работает и под обычным заголовком раздела, и после заголовка другого пункта ("## 4.1 ...").
         indent = len(raw_line) - len(stripped_left)
         inline_match = _INLINE_CLAUSE_RE.match(stripped_left) if indent < 4 else None
         if inline_match is not None:
             inline_id = inline_match.group("clause_id")
-            can_start_inline = (
-                current_clause is None
-                or current_clause.heading_level is None
-                or inline_id.startswith(f"{current_clause.clause_id}.")
-            )
-            if can_start_inline:
-                if current_clause is not None:
-                    is_parent_heading = (
-                        current_clause.heading_level is not None
-                        and inline_id.startswith(f"{current_clause.clause_id}.")
-                    )
-                    finalize_clause(current_clause, allow_empty_container=is_parent_heading)
-
-                body_start = inline_match.group("body_start").strip()
-                # Если жирный шрифт открылся перед номером ("**4.2. Заголовок.** Текст"),
-                # но не закрылся сразу после номера, возвращаем открывающие "**" к тексту.
-                if inline_match.group("bold") and not inline_match.group("bold_end"):
-                    body_start = f"**{body_start}"
-
-                process = nearest_section_title() or f"Пункт {inline_id}"
-                current_clause = _DraftClause(
-                    clause_id=inline_id,
-                    process=process,
-                    heading_level=None,
-                    lines=[body_start],
+            if current_clause is not None:
+                is_child_of_heading = (
+                    current_clause.heading_level is not None
+                    and inline_id.startswith(f"{current_clause.clause_id}.")
                 )
-                continue
+                finalize_clause(current_clause, allow_empty_container=is_child_of_heading)
+                if current_clause.heading_level is not None and not is_child_of_heading:
+                    # Если за "## 4.1 ..." идёт соседний пункт "4.2. ...", сбрасываем заголовок 4.1,
+                    # чтобы 4.2 унаследовал родительский раздел, а не название пункта 4.1.
+                    for lvl in list(section_titles):
+                        if lvl >= current_clause.heading_level:
+                            del section_titles[lvl]
+
+            body_start = inline_match.group("body_start").strip()
+            # Если жирный шрифт открылся перед номером ("**4.2. Заголовок.** Текст"),
+            # но не закрылся сразу после номера, возвращаем открывающие "**" к тексту.
+            if inline_match.group("bold") and not inline_match.group("bold_end"):
+                body_start = f"**{body_start}"
+
+            process = nearest_section_title() or f"Пункт {inline_id}"
+            current_clause = _DraftClause(
+                clause_id=inline_id,
+                process=process,
+                heading_level=None,
+                lines=[body_start],
+            )
+            continue
 
         # 3. Обычная строка текста — дописываем её в текущий открытый пункт.
         if current_clause is not None:
@@ -262,6 +262,36 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
         )
 
     return clauses
+
+
+def _update_code_fence(
+    raw_line: str,
+    current_fence: tuple[str, int] | None,
+) -> tuple[tuple[str, int] | None, bool]:
+    """Отследить границы fenced-блоков кода по правилам CommonMark.
+
+    Возвращает `(новое_состояние_границы, относится_ли_строка_к_блоку_кода)`.
+    """
+    stripped_left = raw_line.lstrip(" ")
+    indent = len(raw_line) - len(stripped_left)
+
+    if current_fence is None:
+        if indent < 4 and not raw_line.startswith("\t"):
+            backtick_match = _OPEN_BACKTICK_FENCE_RE.match(stripped_left)
+            if backtick_match:
+                return ("`", len(backtick_match.group(1))), True
+            tilde_match = _OPEN_TILDE_FENCE_RE.match(stripped_left)
+            if tilde_match:
+                return ("~", len(tilde_match.group(1))), True
+        return None, False
+
+    fence_char, fence_len = current_fence
+    if indent < 4 and not raw_line.startswith("\t"):
+        closing_candidate = stripped_left.rstrip(" \t")
+        if len(closing_candidate) >= fence_len and set(closing_candidate) == {fence_char}:
+            return None, True
+
+    return current_fence, True
 
 
 def _strip_outer_bold(text: str) -> str:

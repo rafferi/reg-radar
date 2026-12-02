@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -158,6 +159,75 @@ def test_compute_content_hash_normalizes_line_endings() -> None:
 def test_parser_raises_on_invalid_markdown(bad_markdown: str, expected_fragment: str) -> None:
     with pytest.raises(RegulationParseError, match=expected_fragment):
         parse_regulation_markdown(bad_markdown)
+
+
+def test_parser_splits_inline_clause_after_heading_clause() -> None:
+    """Регрессия P1 (parser.py:223): строка '4.2. ...' после '## 4.1 ...' — отдельный пункт."""
+    markdown = """# Учебный регламент
+
+## 4. Ежемесячная отчётность
+
+### 4.1 Сбор первичных данных
+Бухгалтер сверяет реестр операций до 10:00.
+
+4.2. Бухгалтер готовит выгрузку по утверждённому перечню полей.
+При изменении формы сверяет состав полей.
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2"]
+    assert clauses[0].process == "Сбор первичных данных"
+    assert clauses[0].text == "Бухгалтер сверяет реестр операций до 10:00."
+    assert clauses[1].process == "Ежемесячная отчётность"
+    assert clauses[1].text == (
+        "Бухгалтер готовит выгрузку по утверждённому перечню полей.\n"
+        "При изменении формы сверяет состав полей."
+    )
+
+    # Пустой заголовок "## 4.1 ..." перед соседним "4.2. ..." обязан падать с ошибкой.
+    empty_before_sibling = """## 4.1 Пустой пункт
+
+4.2. Текст второго пункта.
+"""
+    with pytest.raises(RegulationParseError, match="не содержит текста"):
+        parse_regulation_markdown(empty_before_sibling)
+
+
+def test_parser_handles_nested_fenced_code_blocks_by_char_and_length() -> None:
+    """Регрессия P2 (parser.py:166): блок из 4 кавычек не закрывается строкой из 3 кавычек."""
+    markdown = """````markdown
+# Фейковый заголовок H1 внутри блока кода
+```
+# Ещё один фейковый заголовок
+````
+
+# Настоящий учебный регламент
+
+## 4.1 Подготовка примера
+Пример шаблона:
+
+````markdown
+```text
+## 9.9 Фейковый пункт внутри примера
+9.10. Ещё один фейковый пункт
+```
+~~~~
+````
+
+~~~~text
+```
+## 8.8 Фейковый пункт внутри блока из тильд
+~~~~
+
+## 4.2 Подготовка ежемесячного отчёта
+Бухгалтер готовит выгрузку по утверждённому перечню полей.
+"""
+    assert extract_regulation_title(markdown) == "Настоящий учебный регламент"
+
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2"]
+    assert "## 9.9 Фейковый пункт внутри примера" in clauses[0].text
+    assert "## 8.8 Фейковый пункт внутри блока из тильд" in clauses[0].text
+    assert clauses[1].text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
 
 
 # ---------------------------------------------------------------------------
@@ -488,3 +558,168 @@ def test_search_validation_and_empty_store_errors() -> None:
 
     with pytest.raises(RegulationStoreError, match="не найдена"):
         store.search("отчёт", version="missing-v99")
+
+
+def test_two_store_instances_on_same_dir_preserve_history_and_survive_restart(
+    tmp_path: Path,
+) -> None:
+    """Регрессия P1 (store.py:342): два экземпляра на одном каталоге не затирают историю."""
+    data_dir = tmp_path / "shared_regulation_dir"
+
+    # Оба экземпляра открываются до загрузок (как два воркера или API + планировщик).
+    store_a = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store_b = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+
+    store_a.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+    store_b.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+
+    # Оба живых экземпляра видят обе редакции без потери v1.
+    for live_store in (store_a, store_b):
+        assert [v.version for v in live_store.list_versions()] == ["training-v1", "training-v2"]
+        assert live_store.get_active_version() is not None
+        assert live_store.get_active_version().version == "training-v2"
+        assert live_store.get_version("training-v1").status == "inactive"
+        assert live_store.get_clause("training-v1", "4.2").text == (
+            "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+        )
+
+    # После перезапуска с диска доступны обе редакции и поиск по обеим.
+    store_restarted = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    assert [v.version for v in store_restarted.list_versions()] == ["training-v1", "training-v2"]
+    assert store_restarted.get_active_version().version == "training-v2"
+    assert store_restarted.search("отправка отчёта в Банк России", top_k=1)[0].regulation_version == (
+        "training-v2"
+    )
+    v1_hit = store_restarted.search("перечень полей выгрузки", top_k=1, version="training-v1")[0]
+    assert v1_hit.regulation_version == "training-v1"
+    assert v1_hit.text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+
+
+def test_interrupted_indexing_status_can_be_retried_after_restart(tmp_path: Path) -> None:
+    """Регрессия P2 (store.py:110): прерванная версия со статусом 'indexing' загружается повторно."""
+    data_dir = tmp_path / "interrupted_dir"
+    store = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    # Имитируем внезапное падение процесса на статусе 'indexing' для training-v2.
+    registry_path = data_dir / "versions.json"
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    raw.append(
+        {
+            **raw[0],
+            "version": "training-v2",
+            "collection_name": "reg_training-v2_stale0000000",
+            "status": "indexing",
+            "is_active": False,
+            "error_message": None,
+        }
+    )
+    registry_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    restarted = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    assert restarted.get_active_version().version == "training-v1"
+    assert restarted.get_version("training-v2").status == "indexing"
+
+    # Повторная загрузка того же ID 'training-v2' должна успешно восстановиться.
+    recovered = restarted.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+    assert recovered.status == "active"
+    assert recovered.is_active is True
+    assert restarted.get_active_version().version == "training-v2"
+    assert restarted.get_version("training-v1").status == "inactive"
+
+
+def test_final_registry_write_failure_keeps_previous_active_version_in_search(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Регрессия P2 (store.py:210): при сбое финальной записи активной остаётся прежняя редакция."""
+    data_dir = tmp_path / "final_write_fail_dir"
+    store = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    real_write = store._write_registry_unlocked
+    write_calls = {"count": 0}
+
+    def fail_on_activation_write(versions) -> None:
+        write_calls["count"] += 1
+        # 1-я запись — статус 'indexing' (успешно), 2-я и далее — имитируем сбой диска.
+        if write_calls["count"] >= 2:
+            raise OSError("Simulated disk full during final commit")
+        real_write(versions)
+
+    monkeypatch.setattr(store, "_write_registry_unlocked", fail_on_activation_write)
+
+    with pytest.raises(RegulationIndexingError, match="Simulated disk full"):
+        store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+
+    # В поиске и в get_active_version обязана остаться прежняя редакция training-v1.
+    assert store.get_active_version().version == "training-v1"
+    hits = store.search("ежемесячный отчёт выгрузка", top_k=1)
+    assert hits[0].regulation_version == "training-v1"
+    assert hits[0].text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+
+    # После восстановления диска и перезапуска training-v2 можно успешно загрузить повторно.
+    monkeypatch.setattr(store, "_write_registry_unlocked", real_write)
+    restarted = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    assert restarted.get_active_version().version == "training-v1"
+    retried = restarted.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+    assert retried.status == "active"
+    assert restarted.get_active_version().version == "training-v2"
+
+
+def test_returned_regulation_version_is_immutable_snapshot() -> None:
+    """Регрессия P2 (store.py:211): результат upload_markdown() нельзя мутировать."""
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+    uploaded = store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    assert isinstance(uploaded.clauses, tuple)
+    with pytest.raises(ValidationError):
+        uploaded.status = "failed"  # type: ignore[misc]
+    with pytest.raises(ValidationError):
+        uploaded.clauses = ()  # type: ignore[misc]
+
+    # Каждое чтение возвращает независимый снимок, а исходный пункт не повреждён.
+    fetched = store.get_version("training-v1")
+    assert fetched is not None
+    assert fetched is not uploaded
+    assert store.get_clause("training-v1", "4.2").text == (
+        "Бухгалтер готовит выгрузку по утверждённому перечню полей."
+    )
+
+
+def test_demo_card_keeps_original_clause_text_after_uploading_new_edition(
+    tmp_path: Path,
+) -> None:
+    """Приёмка ТЗ (architecture.md / specs/02-regulation.md):
+    после загрузки новой редакции старая карточка (demo-01) открывает исходный текст п. 4.2.
+    """
+    data_dir = tmp_path / "acceptance_demo_dir"
+    store = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    # Учебная карточка анализа по примеру GET /publications/demo-01 из architecture.md.
+    saved_card = {
+        "id": "demo-01",
+        "regulation_version": "training-v1",
+        "clause_id": "4.2",
+        "clause_quote": "Бухгалтер готовит выгрузку по утверждённому перечню полей.",
+    }
+
+    # Загружаем новую редакцию регламента, где п. 4.2 изменился и добавился п. 4.3.
+    store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+
+    # Переоткрываем хранилище и проверяем оба требования приёмки:
+    reopened = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    # 1. Новая версия доступна поиску по умолчанию.
+    new_hits = reopened.search("отправка отчёта в Банк России", top_k=1)
+    assert new_hits[0].regulation_version == "training-v2"
+    assert new_hits[0].clause_id == "4.3"
+
+    # 2. Старая карточка по-прежнему открывает исходный дословный текст п. 4.2 из training-v1.
+    historical_clause = reopened.get_clause(
+        saved_card["regulation_version"],
+        saved_card["clause_id"],
+    )
+    assert historical_clause is not None
+    assert historical_clause.text == saved_card["clause_quote"]
+    assert "Вид операции" not in historical_clause.text

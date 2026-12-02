@@ -35,7 +35,9 @@ class Clause(BaseModel):
 
 
 class RegulationVersion(BaseModel):
-    """Загруженная версия регламента с привязкой к модели эмбеддингов и индексу Chroma."""
+    """Неизменяемый снимок загруженной версии регламента и её пунктов."""
+
+    model_config = ConfigDict(frozen=True)
 
     name: str = Field(..., min_length=1, description="Название регламента")
     version: str = Field(..., min_length=1, description="Уникальный идентификатор версии, например 'training-v1'")
@@ -45,7 +47,7 @@ class RegulationVersion(BaseModel):
     collection_name: str = Field(..., min_length=1, description="Имя коллекции в Chroma для этой версии")
     status: RegulationStatus = Field(default="indexing", description="Состояние сборки и активности версии")
     is_active: bool = Field(default=False, description="Является ли эта версия текущей активной для поиска")
-    clauses: list[Clause] = Field(..., min_length=1, description="Список пронумерованных пунктов этой версии")
+    clauses: tuple[Clause, ...] = Field(..., min_length=1, description="Неизменяемый кортеж пунктов этой версии")
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     error_message: str | None = Field(default=None, description="Причина сбоя, если status == 'failed'")
 
@@ -59,6 +61,8 @@ class RegulationVersion(BaseModel):
 
 class ClauseSearchHit(BaseModel):
     """Результат семантического поиска одного пункта регламента в Chroma."""
+
+    model_config = ConfigDict(frozen=True)
 
     clause_id: str
     process: str
