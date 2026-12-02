@@ -50,8 +50,7 @@ _HEADING_EXPLICIT_SINGLE_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Пронумерованный пункт прямо в тексте раздела (обязательно составной номер
-# с точкой вроде "4.2." или "4.2.1.", чтобы не путать с обычным списком "1. ..."):
+# Пронумерованный пункт прямо в тексте раздела с составным номером ("4.2.", "4.2.1.", "п. 4.2."):
 # - "4.2. Бухгалтер готовит выгрузку..."
 # - "**4.2.** Бухгалтер готовит выгрузку..."
 # - "п. 4.2.1. Срок проверки — 1 рабочий день."
@@ -60,6 +59,19 @@ _INLINE_CLAUSE_RE = re.compile(
     r"(?:(?:п\.?|пункт)\s*)?"
     r"(?P<clause_id>[1-9]\d{0,2}(?:\.\d{1,3})+)"
     r"\.?"
+    r"(?P<bold_end>\*\*)?"
+    r"(?:\s+|[\-–—:]\s*)"
+    r"(?P<body_start>.+)$",
+    re.IGNORECASE,
+)
+
+# Верхнеуровневый пункт вида "1. Текст..." / "**1.** Текст..." / "п. 1. Текст..."
+# (распознаётся только без отступа на верхнем уровне раздела, чтобы не путать
+# с вложенными нумерованными списками внутри пункта).
+_TOP_LEVEL_INLINE_CLAUSE_RE = re.compile(
+    r"^(?P<bold>\*\*)?"
+    r"(?:(?:п\.?|пункт)\s*)?"
+    r"(?P<clause_id>[1-9]\d{0,2})\."
     r"(?P<bold_end>\*\*)?"
     r"(?:\s+|[\-–—:]\s*)"
     r"(?P<body_start>.+)$",
@@ -78,6 +90,7 @@ class _DraftClause:
     clause_id: str
     process: str
     heading_level: int | None  # 1..6, если пункт начался с заголовка; None, если в тексте
+    owner_level: int  # Уровень заголовка пункта (или его родительского раздела для inline-пункта)
     lines: list[str] = field(default_factory=list)
     has_body_content: bool = False
     pending_subheadings: list[tuple[int, str]] = field(default_factory=list)
@@ -112,8 +125,9 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     """Разобрать Markdown-текст регламента в список пронумерованных `Clause`.
 
     Поддерживает заголовки с номерами пунктов (`## 4.2 Подготовка отчёта`),
-    непронумерованные подзаголовки внутри пункта (`### Срок`), пункты в тексте
-    (`4.2. Текст...`) и их смешанное сочетание в одном документе.
+    непронумерованные подзаголовки внутри пункта (`### Срок`), составные пункты
+    в тексте (`4.2. Текст...`) и верхнеуровневые пункты (`1. Текст...`, `2. Текст...`),
+    отличая их от вложенных нумерованных списков.
 
     Raises:
         RegulationParseError: если текст пуст, нет ни одного пронумерованного пункта,
@@ -162,14 +176,21 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             )
         )
 
-    def nearest_section_title(clause_id: str, *, max_level: int | None = None) -> str | None:
+    def resolve_section_context(
+        clause_id: str,
+        *,
+        max_level: int | None = None,
+    ) -> tuple[str | None, int]:
+        """Вернуть (подходящее название родительского раздела, его уровень)."""
         for lvl in sorted(section_titles, reverse=True):
             if max_level is not None and lvl >= max_level:
                 continue
             title, branch_prefix = section_titles[lvl]
             if branch_prefix is None or clause_id.startswith(f"{branch_prefix}."):
-                return title
-        return document_title
+                return title, lvl
+        if document_title is not None:
+            return document_title, 1
+        return None, 0
 
     def append_body_line(line_text: str) -> None:
         if current_clause is None:
@@ -189,7 +210,8 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
 
         # По правилам CommonMark строка с отступом >= 4 пробелов (или табом) —
         # это indented code block, а НЕ заголовок и НЕ новый пункт регламента.
-        if _leading_indent_columns(raw_line) >= 4:
+        indent_cols = _leading_indent_columns(raw_line)
+        if indent_cols >= 4:
             append_body_line(raw_line.rstrip())
             continue
 
@@ -206,14 +228,13 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
 
             clause_match = _match_heading_clause(raw_title, level=level)
 
-            # Непронумерованный подзаголовок глубже уровня текущего заголовочного пункта
-            # (например, "### Срок" внутри "## 4.1 Отчёт") остаётся частью этого пункта,
-            # чтобы текст под ним ("До пятницы") не терялся из поиска.
+            # Непронумерованный подзаголовок глубже уровня текущего пункта (как заголовочного
+            # "## 4.1 Отчёт", так и строчного "4.2. Подготовить отчёт" под разделом уровня 2)
+            # остаётся частью этого пункта, чтобы текст под ним ("До пятницы") не терялся.
             if (
                 clause_match is None
                 and current_clause is not None
-                and current_clause.heading_level is not None
-                and level > current_clause.heading_level
+                and level > current_clause.owner_level
             ):
                 current_clause.lines.append(raw_line.rstrip())
                 if not current_clause.has_body_content and raw_title:
@@ -221,9 +242,14 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 continue
 
             if current_clause is not None:
+                # Пустой заголовок считается родительским контейнером ТОЛЬКО если за ним
+                # идёт более глубокий нумерованный заголовок из ЕГО ветки нумерации
+                # (например, "## 4." -> "### 4.1", но НЕ "## 4.1" -> "### 9.2").
                 is_parent_container = (
                     current_clause.heading_level is not None
                     and level > current_clause.heading_level
+                    and clause_match is not None
+                    and clause_match[0].startswith(f"{current_clause.clause_id}.")
                 )
                 finalize_clause(current_clause, allow_empty_container=is_parent_container)
                 current_clause = None
@@ -239,24 +265,37 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                     process = heading_title
                     section_titles[level] = (heading_title, clause_id)
                 else:
-                    process = (
-                        nearest_section_title(clause_id, max_level=level)
-                        or f"Пункт {clause_id}"
-                    )
+                    parent_title, _ = resolve_section_context(clause_id, max_level=level)
+                    process = parent_title or f"Пункт {clause_id}"
 
                 current_clause = _DraftClause(
                     clause_id=clause_id,
                     process=process,
                     heading_level=level,
+                    owner_level=level,
                 )
             elif raw_title:
                 # Обычный заголовок раздела без номера пункта (например, "## Раздел 4. Отчётность").
                 section_titles[level] = (raw_title, None)
             continue
 
-        # 2. Проверяем, не начинается ли пронумерованный пункт прямо в тексте ("4.2. Текст...").
-        # Это работает и под обычным заголовком раздела, и после заголовка другого пункта ("## 4.1 ...").
+        # 2. Проверяем, не начинается ли пронумерованный пункт прямо в тексте:
+        # - составные номера ("4.2. ...", "4.2.1. ...", "п. 4.2. ...");
+        # - верхнеуровневые номера ("1. ...", "2. ...") строго без отступа (indent == 0),
+        #   только когда мы не внутри заголовочного/составного пункта (чтобы отличать
+        #   верхнеуровневые пункты от вложенных нумерованных списков).
         inline_match = _INLINE_CLAUSE_RE.match(stripped_left)
+        if inline_match is None and indent_cols == 0:
+            allow_top_level_single = (
+                current_clause is None
+                or (
+                    current_clause.heading_level is None
+                    and "." not in current_clause.clause_id
+                )
+            )
+            if allow_top_level_single:
+                inline_match = _TOP_LEVEL_INLINE_CLAUSE_RE.match(stripped_left)
+
         if inline_match is not None:
             inline_id = inline_match.group("clause_id")
             if current_clause is not None:
@@ -272,11 +311,13 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             if inline_match.group("bold") and not inline_match.group("bold_end"):
                 body_start = f"**{body_start}"
 
-            process = nearest_section_title(inline_id) or f"Пункт {inline_id}"
+            parent_title, parent_level = resolve_section_context(inline_id)
+            process = parent_title or f"Пункт {inline_id}"
             current_clause = _DraftClause(
                 clause_id=inline_id,
                 process=process,
                 heading_level=None,
+                owner_level=parent_level,
                 lines=[body_start],
                 has_body_content=bool(body_start),
             )

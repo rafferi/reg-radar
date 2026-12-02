@@ -24,6 +24,7 @@ from gigachat import GigaChat
 import numpy as np
 
 _TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 
 DEFAULT_ONNX_REPO_ID = "Xenova/multilingual-e5-small"
 DEFAULT_ONNX_REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
@@ -85,15 +86,23 @@ class LocalOnnxEmbedder:
         self._repo_id = (repo_id or os.getenv("RADAR_ONNX_MODEL") or DEFAULT_ONNX_REPO_ID).strip()
         env_revision = (os.getenv("RADAR_ONNX_REVISION") or "").strip() or None
         if revision is not None:
-            self._revision = revision.strip()
+            raw_revision = revision.strip()
         elif env_revision is not None:
-            self._revision = env_revision
+            raw_revision = env_revision
         elif self._repo_id == DEFAULT_ONNX_REPO_ID:
-            self._revision = DEFAULT_ONNX_REVISION
+            raw_revision = DEFAULT_ONNX_REVISION
         else:
-            self._revision = "main"
-        if not self._revision:
-            raise ValueError("revision не должен быть пустым.")
+            raise ValueError(
+                f"Для альтернативной ONNX-модели '{self._repo_id}' обязательно укажите "
+                "фиксированный 40-символьный commit SHA в параметре revision (или RADAR_ONNX_REVISION)."
+            )
+
+        if not _COMMIT_SHA_RE.match(raw_revision):
+            raise ValueError(
+                f"Ревизия '{raw_revision}' для модели '{self._repo_id}' должна быть фиксированным "
+                "40-символьным commit SHA (а не изменяемой веткой вроде 'main')."
+            )
+        self._revision = raw_revision.lower()
 
         self._model_filename = model_filename
         self._tokenizer_filename = tokenizer_filename

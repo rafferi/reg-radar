@@ -323,6 +323,98 @@ def test_parser_limits_process_inheritance_to_same_numbering_branch() -> None:
     assert clauses2[1].process == "Учебный регламент"
 
 
+def test_parser_preserves_nested_subheading_inside_inline_clause() -> None:
+    """Регрессия P1 (parser.py:216): вложенный подзаголовок и текст сохраняются в inline-пункте."""
+    markdown = """# Учебный регламент
+
+## 4. Ежемесячная отчётность
+
+4.2. Подготовить отчёт
+### Срок
+До пятницы
+
+## 5. Контроль
+5.1. Сверить подписи.
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.2", "5.1"]
+    assert clauses[0].process == "Ежемесячная отчётность"
+    assert clauses[0].text == "Подготовить отчёт\n### Срок\nДо пятницы"
+    assert clauses[1].process == "Контроль"
+    assert clauses[1].text == "Сверить подписи."
+
+    # Проверяем, что 'До пятницы' реально попадает в поиск по индексу.
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+    store.upload_markdown(markdown, version="inline-subhead-v1")
+    hit = store.search("Срок подготовки отчёта до пятницы", top_k=1)[0]
+    assert hit.clause_id == "4.2"
+    assert "До пятницы" in hit.text
+
+    # Также работает без внешнего заголовка раздела вообще.
+    bare_inline = """4.2. Подготовить отчёт
+### Срок
+До пятницы
+"""
+    bare_clauses = parse_regulation_markdown(bare_inline)
+    assert len(bare_clauses) == 1
+    assert bare_clauses[0].clause_id == "4.2"
+    assert bare_clauses[0].text == "Подготовить отчёт\n### Срок\nДо пятницы"
+
+
+def test_parser_rejects_empty_heading_before_unrelated_deeper_branch() -> None:
+    """Регрессия P1 (parser.py:225): пустой '## 4.1' перед '### 9.2' не пропускается молча."""
+    unrelated_branch = """## 4.1 Отчёт
+
+### 9.2 Совершенно другая ветка
+Текст пункта 9.2.
+"""
+    with pytest.raises(RegulationParseError, match="4.1"):
+        parse_regulation_markdown(unrelated_branch)
+
+    # При этом пустой '## 4.1' перед своим дочерним '### 4.1.1' остаётся допустимым контейнером.
+    valid_child_branch = """## 4.1 Отчёт
+
+### 4.1.1 Подготовка выгрузки
+Текст подпункта 4.1.1.
+"""
+    clauses = parse_regulation_markdown(valid_child_branch)
+    assert [c.clause_id for c in clauses] == ["4.1.1"]
+    assert clauses[0].process == "Подготовка выгрузки"
+
+
+def test_parser_supports_top_level_single_number_clauses_distinct_from_nested_lists() -> None:
+    """Регрессия P2 (parser.py:61): верхнеуровневые пункты '1.'/'2.' не путаются с вложенным списком."""
+    top_level_doc = """# Учебный регламент
+
+## Ежемесячная отчётность
+
+1. Бухгалтер сверяет реестр кассовых операций до 10:00.
+
+2. Бухгалтер готовит выгрузку по утверждённому перечню полей:
+   1. Проверяет состав полей.
+   2. Передаёт файл на подпись.
+"""
+    clauses = parse_regulation_markdown(top_level_doc)
+    assert [c.clause_id for c in clauses] == ["1", "2"]
+    assert clauses[0].process == "Ежемесячная отчётность"
+    assert clauses[0].text == "Бухгалтер сверяет реестр кассовых операций до 10:00."
+    assert clauses[1].process == "Ежемесячная отчётность"
+    assert "   1. Проверяет состав полей." in clauses[1].text
+    assert "   2. Передаёт файл на подпись." in clauses[1].text
+
+    # Внутри составного пункта '4.2.' нумерованный список '1.' / '2.' остаётся частью пункта 4.2.
+    compound_with_list = """## Ежемесячная отчётность
+
+4.2. Бухгалтер выполняет шаги:
+1. Проверяет состав полей.
+2. Отправляет отчёт.
+"""
+    clauses2 = parse_regulation_markdown(compound_with_list)
+    assert [c.clause_id for c in clauses2] == ["4.2"]
+    assert "1. Проверяет состав полей." in clauses2[0].text
+    assert "2. Отправляет отчёт." in clauses2[0].text
+
+
 # ---------------------------------------------------------------------------
 # 3. Адаптеры эмбеддингов (embeddings.py)
 # ---------------------------------------------------------------------------
@@ -487,38 +579,54 @@ def test_store_uses_asymmetric_embed_documents_and_embed_query() -> None:
 def test_onnx_embedder_compatibility_key_includes_revision_and_vector_settings(
     tmp_path: Path,
 ) -> None:
-    """Регрессия P2 (embeddings.py:89): смена ревизии или настроек векторов ловится при поиске."""
+    """Регрессия P2 (embeddings.py:89, 94): смена ревизии или настроек ловится, ветки вроде 'main' запрещены."""
+    sha_a = "a" * 40
+    sha_b = "b" * 40
+    sha_c = "c" * 40
+
+    # Для альтернативных ONNX-моделей требуется фиксированный 40-символьный commit SHA.
+    with pytest.raises(ValueError, match="commit SHA"):
+        LocalOnnxEmbedder(repo_id="Xenova/multilingual-e5-base")
+    with pytest.raises(ValueError, match="commit SHA"):
+        LocalOnnxEmbedder(repo_id="Xenova/multilingual-e5-base", revision="main")
+    with pytest.raises(ValueError, match="commit SHA"):
+        LocalOnnxEmbedder(repo_id="Xenova/multilingual-e5-small", revision="main")
+
+    alt_pinned = LocalOnnxEmbedder(repo_id="Xenova/multilingual-e5-base", revision=sha_c.upper())
+    assert alt_pinned.revision == sha_c
+    assert f"Xenova/multilingual-e5-base@{sha_c}" in alt_pinned.model_name
+
     base = LocalOnnxEmbedder(
         repo_id="Xenova/multilingual-e5-small",
-        revision="rev-aaa",
+        revision=sha_a,
         model_filename="onnx/model_quantized.onnx",
         max_length=512,
         use_e5_prefixes=True,
     )
     diff_revision = LocalOnnxEmbedder(
         repo_id="Xenova/multilingual-e5-small",
-        revision="rev-bbb",
+        revision=sha_b,
         model_filename="onnx/model_quantized.onnx",
         max_length=512,
         use_e5_prefixes=True,
     )
     diff_file = LocalOnnxEmbedder(
         repo_id="Xenova/multilingual-e5-small",
-        revision="rev-aaa",
+        revision=sha_a,
         model_filename="onnx/model.onnx",
         max_length=512,
         use_e5_prefixes=True,
     )
     diff_max_len = LocalOnnxEmbedder(
         repo_id="Xenova/multilingual-e5-small",
-        revision="rev-aaa",
+        revision=sha_a,
         model_filename="onnx/model_quantized.onnx",
         max_length=256,
         use_e5_prefixes=True,
     )
     diff_prefix = LocalOnnxEmbedder(
         repo_id="Xenova/multilingual-e5-small",
-        revision="rev-aaa",
+        revision=sha_a,
         model_filename="onnx/model_quantized.onnx",
         max_length=512,
         use_e5_prefixes=False,
@@ -543,16 +651,16 @@ def test_onnx_embedder_compatibility_key_includes_revision_and_vector_settings(
 
     onnx_dir = tmp_path / "onnx_compat_dir"
     store_rev_a = RegulationStore(
-        embedder=StubOnnx(revision="rev-aaa", max_length=512, use_e5_prefixes=True),
+        embedder=StubOnnx(revision=sha_a, max_length=512, use_e5_prefixes=True),
         persist_dir=onnx_dir,
     )
     store_rev_a.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
 
     for incompatible in (
-        StubOnnx(revision="rev-bbb", max_length=512, use_e5_prefixes=True),
-        StubOnnx(revision="rev-aaa", max_length=256, use_e5_prefixes=True),
-        StubOnnx(revision="rev-aaa", max_length=512, use_e5_prefixes=False),
-        StubOnnx(revision="rev-aaa", model_filename="onnx/model.onnx"),
+        StubOnnx(revision=sha_b, max_length=512, use_e5_prefixes=True),
+        StubOnnx(revision=sha_a, max_length=256, use_e5_prefixes=True),
+        StubOnnx(revision=sha_a, max_length=512, use_e5_prefixes=False),
+        StubOnnx(revision=sha_a, model_filename="onnx/model.onnx"),
     ):
         other_store = RegulationStore(embedder=incompatible, persist_dir=onnx_dir)
         with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
