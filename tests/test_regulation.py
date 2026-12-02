@@ -230,6 +230,99 @@ def test_parser_handles_nested_fenced_code_blocks_by_char_and_length() -> None:
     assert clauses[1].text == "Бухгалтер готовит выгрузку по утверждённому перечню полей."
 
 
+def test_parser_preserves_unnumbered_subheading_and_text_inside_clause() -> None:
+    """Регрессия P1 (parser.py:185): непронумерованный подзаголовок и текст под ним остаются в пункте."""
+    markdown = """# Учебный регламент
+
+## 4.1 Отчёт
+### Срок
+До пятницы
+### Ответственный
+Бухгалтер
+
+## 4.2 Проверка
+Сверка полей выгрузки.
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2"]
+    assert clauses[0].process == "Отчёт"
+    assert clauses[0].text == "### Срок\nДо пятницы\n### Ответственный\nБухгалтер"
+
+    # Убеждаемся, что строка 'До пятницы' реально попадает в поиск по индексу.
+    store = RegulationStore.in_memory(embedder=LocalHashEmbedder())
+    store.upload_markdown(markdown, version="subhead-v1")
+    hits = store.search("Срок сдачи отчёта до пятницы", top_k=1)
+    assert hits[0].clause_id == "4.1"
+    assert "До пятницы" in hits[0].text
+
+    # Пустой пункт только с подзаголовком без текста перед следующим пунктом — всё ещё ошибка.
+    empty_subhead = """## 4.1 Отчёт
+### Срок
+
+## 4.2 Проверка
+Сверка полей.
+"""
+    with pytest.raises(RegulationParseError, match="не содержит текста"):
+        parse_regulation_markdown(empty_subhead)
+
+
+def test_parser_ignores_indented_headings_and_clauses() -> None:
+    """Регрессия P1 (parser.py:177): отступ >= 4 пробелов или таб — блок кода, а не заголовок."""
+    markdown = """    # Фейковый H1 в блоке с отступом
+
+# Настоящий учебный регламент
+
+## 4.1 Подготовка шаблона
+Пример оформления заголовка:
+
+    ## 4.2 Пример
+\t## 4.2 Ещё пример
+    4.2. И это тоже пример с отступом.
+
+## 4.2 Настоящий пункт
+Бухгалтер готовит выгрузку по утверждённому перечню полей.
+"""
+    assert extract_regulation_title(markdown) == "Настоящий учебный регламент"
+
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1", "4.2"]
+    assert "    ## 4.2 Пример" in clauses[0].text
+    assert "\t## 4.2 Ещё пример" in clauses[0].text
+    assert "    4.2. И это тоже пример с отступом." in clauses[0].text
+    assert clauses[1].process == "Настоящий пункт"
+
+
+def test_parser_limits_process_inheritance_to_same_numbering_branch() -> None:
+    """Регрессия P2 (parser.py:229): после 4.1.1 соседний 4.2 не берёт название из ветки 4.1."""
+    markdown = """# Учебный регламент
+
+## 4. Ежемесячная отчётность
+
+### 4.1 Сбор первичных данных
+
+4.1.1. Сверка реестра операций.
+
+4.2. Бухгалтер готовит выгрузку по утверждённому перечню полей.
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["4.1.1", "4.2"]
+    assert clauses[0].process == "Сбор первичных данных"
+    assert clauses[1].process == "Ежемесячная отчётность"
+
+    # Если родительского раздела '## 4.' нет, соседний 4.2 падает на заголовок документа, а не на 4.1.
+    no_parent_section = """# Учебный регламент
+
+## 4.1 Сбор первичных данных
+
+4.1.1. Сверка реестра.
+
+4.2. Выгрузка отчёта.
+"""
+    clauses2 = parse_regulation_markdown(no_parent_section)
+    assert clauses2[0].process == "Сбор первичных данных"
+    assert clauses2[1].process == "Учебный регламент"
+
+
 # ---------------------------------------------------------------------------
 # 3. Адаптеры эмбеддингов (embeddings.py)
 # ---------------------------------------------------------------------------
@@ -348,7 +441,10 @@ def test_local_onnx_embedder_prefixes_masked_mean_pooling_and_l2_norm() -> None:
     doc_vecs = embedder.embed_documents(["пункт 1", "passage: пункт 2", "пункт 3"])
     query_vec = embedder.embed_query("изменение формы")
 
-    assert embedder.model_name == "Xenova/multilingual-e5-small"
+    assert embedder.model_name.startswith(
+        f"Xenova/multilingual-e5-small@{embedder.revision}|file=onnx/model_quantized.onnx"
+    )
+    assert "|max_len=512|e5=1|pool=mean|norm=l2" in embedder.model_name
     # Проверили батчинг (2 + 1) и отсутствие двойного префикса 'passage: '
     assert seen_texts == [
         ["passage: пункт 1", "passage: пункт 2"],
@@ -388,6 +484,81 @@ def test_store_uses_asymmetric_embed_documents_and_embed_query() -> None:
     assert calls == ["embed_documents", "embed_query"]
 
 
+def test_onnx_embedder_compatibility_key_includes_revision_and_vector_settings(
+    tmp_path: Path,
+) -> None:
+    """Регрессия P2 (embeddings.py:89): смена ревизии или настроек векторов ловится при поиске."""
+    base = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        revision="rev-aaa",
+        model_filename="onnx/model_quantized.onnx",
+        max_length=512,
+        use_e5_prefixes=True,
+    )
+    diff_revision = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        revision="rev-bbb",
+        model_filename="onnx/model_quantized.onnx",
+        max_length=512,
+        use_e5_prefixes=True,
+    )
+    diff_file = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        revision="rev-aaa",
+        model_filename="onnx/model.onnx",
+        max_length=512,
+        use_e5_prefixes=True,
+    )
+    diff_max_len = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        revision="rev-aaa",
+        model_filename="onnx/model_quantized.onnx",
+        max_length=256,
+        use_e5_prefixes=True,
+    )
+    diff_prefix = LocalOnnxEmbedder(
+        repo_id="Xenova/multilingual-e5-small",
+        revision="rev-aaa",
+        model_filename="onnx/model_quantized.onnx",
+        max_length=512,
+        use_e5_prefixes=False,
+    )
+
+    for variant in (diff_revision, diff_file, diff_max_len, diff_prefix):
+        assert variant.model_name != base.model_name
+
+    # Проверяем реальную защиту RegulationStore при изменении настроек модели эмбеддингов.
+    data_dir = tmp_path / "compat_check_dir"
+    store_256 = RegulationStore(embedder=LocalHashEmbedder(dimensions=256), persist_dir=data_dir)
+    store_256.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    store_128 = RegulationStore(embedder=LocalHashEmbedder(dimensions=128), persist_dir=data_dir)
+    with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
+        store_128.search("ежемесячный отчёт")
+
+    # И отдельно для LocalOnnxEmbedder с разными настройками на том же индексе:
+    class StubOnnx(LocalOnnxEmbedder):
+        def _encode_prepared(self, texts: list[str]) -> list[list[float]]:
+            return LocalHashEmbedder(dimensions=32).embed_texts(texts)
+
+    onnx_dir = tmp_path / "onnx_compat_dir"
+    store_rev_a = RegulationStore(
+        embedder=StubOnnx(revision="rev-aaa", max_length=512, use_e5_prefixes=True),
+        persist_dir=onnx_dir,
+    )
+    store_rev_a.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    for incompatible in (
+        StubOnnx(revision="rev-bbb", max_length=512, use_e5_prefixes=True),
+        StubOnnx(revision="rev-aaa", max_length=256, use_e5_prefixes=True),
+        StubOnnx(revision="rev-aaa", max_length=512, use_e5_prefixes=False),
+        StubOnnx(revision="rev-aaa", model_filename="onnx/model.onnx"),
+    ):
+        other_store = RegulationStore(embedder=incompatible, persist_dir=onnx_dir)
+        with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
+            other_store.search("ежемесячный отчёт")
+
+
 # ---------------------------------------------------------------------------
 # 4. Версионированное хранилище Chroma (store.py) — критерий приёмки Issue #2
 # ---------------------------------------------------------------------------
@@ -407,7 +578,7 @@ def test_two_versions_switch_active_while_preserving_old_version_references() ->
     )
     assert v1.status == "active"
     assert v1.is_active is True
-    assert v1.embedding_model == "local-hash-v1"
+    assert v1.embedding_model == "local-hash-v1|dim=256"
     assert store.get_active_version() is not None
     assert store.get_active_version().version == "training-v1"
 
@@ -723,3 +894,26 @@ def test_demo_card_keeps_original_clause_text_after_uploading_new_edition(
     assert historical_clause is not None
     assert historical_clause.text == saved_card["clause_quote"]
     assert "Вид операции" not in historical_clause.text
+
+
+def test_initial_indexing_write_failure_raises_regulation_indexing_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Регрессия P2 (store.py:202): сбой первой записи статуса 'indexing' даёт RegulationIndexingError."""
+    data_dir = tmp_path / "initial_write_fail_dir"
+    store = RegulationStore(embedder=LocalHashEmbedder(), persist_dir=data_dir)
+    store.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    def fail_immediately(_versions) -> None:
+        raise OSError("Read-only filesystem")
+
+    monkeypatch.setattr(store, "_write_registry_unlocked", fail_immediately)
+
+    with pytest.raises(RegulationIndexingError, match="Read-only filesystem"):
+        store.upload_markdown(SYNTHETIC_REGULATION_V2, version="training-v2")
+
+    # Прежняя версия остаётся активной и доступной для поиска.
+    assert store.get_active_version() is not None
+    assert store.get_active_version().version == "training-v1"
+    assert store.search("перечень полей выгрузки", top_k=1)[0].regulation_version == "training-v1"

@@ -79,6 +79,8 @@ class _DraftClause:
     process: str
     heading_level: int | None  # 1..6, если пункт начался с заголовка; None, если в тексте
     lines: list[str] = field(default_factory=list)
+    has_body_content: bool = False
+    pending_subheadings: list[tuple[int, str]] = field(default_factory=list)
 
 
 def compute_content_hash(markdown_text: str) -> str:
@@ -96,9 +98,9 @@ def extract_regulation_title(markdown_text: str) -> str | None:
     code_fence: tuple[str, int] | None = None
     for raw_line in markdown_text.splitlines():
         code_fence, is_code_line = _update_code_fence(raw_line, code_fence)
-        if is_code_line:
+        if is_code_line or _leading_indent_columns(raw_line) >= 4:
             continue
-        match = _HEADING_RE.match(raw_line.strip())
+        match = _HEADING_RE.match(raw_line.lstrip(" "))
         if match and len(match.group(1)) == 1:
             title = _strip_outer_bold(match.group(2)).strip()
             if title:
@@ -110,7 +112,8 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     """Разобрать Markdown-текст регламента в список пронумерованных `Clause`.
 
     Поддерживает заголовки с номерами пунктов (`## 4.2 Подготовка отчёта`),
-    пункты в тексте (`4.2. Текст...`) и их смешанное сочетание в одном документе.
+    непронумерованные подзаголовки внутри пункта (`### Срок`), пункты в тексте
+    (`4.2. Текст...`) и их смешанное сочетание в одном документе.
 
     Raises:
         RegulationParseError: если текст пуст, нет ни одного пронумерованного пункта,
@@ -123,18 +126,25 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
 
     clauses: list[Clause] = []
     seen_ids: set[str] = set()
-    section_titles: dict[int, str] = {}
+    # Храним (название_раздела, префикс_ветки_нумерации_или_None),
+    # чтобы пронумерованный заголовок (например, "4.1") наследовался только своей веткой ("4.1.*").
+    section_titles: dict[int, tuple[str, str | None]] = {}
     document_title: str | None = None
     current_clause: _DraftClause | None = None
     code_fence: tuple[str, int] | None = None
 
     def finalize_clause(draft: _DraftClause, *, allow_empty_container: bool) -> None:
+        if not draft.has_body_content:
+            if allow_empty_container:
+                # Например, "## 4. Отчётность" (возможно с промежуточным непронумерованным
+                # подзаголовком без текста) сразу перед "### 4.1 Сбор данных".
+                for sub_level, sub_title in draft.pending_subheadings:
+                    section_titles[sub_level] = (sub_title, None)
+                return
+            raise RegulationParseError(f"Пункт '{draft.clause_id}' не содержит текста.")
+
         body = "\n".join(draft.lines).strip()
         if not body:
-            if allow_empty_container:
-                # Например, "## 4. Отчётность" сразу перед "### 4.1 Сбор данных" —
-                # это заголовок-контейнер раздела, а не забытый пустой пункт.
-                return
             raise RegulationParseError(f"Пункт '{draft.clause_id}' не содержит текста.")
 
         if draft.clause_id in seen_ids:
@@ -152,26 +162,38 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             )
         )
 
-    def nearest_section_title(max_level: int | None = None) -> str | None:
-        candidates = [
-            lvl
-            for lvl in section_titles
-            if max_level is None or lvl < max_level
-        ]
-        if not candidates:
-            return document_title
-        return section_titles[max(candidates)]
+    def nearest_section_title(clause_id: str, *, max_level: int | None = None) -> str | None:
+        for lvl in sorted(section_titles, reverse=True):
+            if max_level is not None and lvl >= max_level:
+                continue
+            title, branch_prefix = section_titles[lvl]
+            if branch_prefix is None or clause_id.startswith(f"{branch_prefix}."):
+                return title
+        return document_title
+
+    def append_body_line(line_text: str) -> None:
+        if current_clause is None:
+            return
+        current_clause.lines.append(line_text)
+        if line_text.strip():
+            current_clause.has_body_content = True
+            current_clause.pending_subheadings.clear()
 
     for raw_line in normalized_text.splitlines():
         # Учитываем символ и длину границы блока кода по правилам CommonMark:
         # строка "```" внутри блока из "````" не закрывает его.
         code_fence, is_code_line = _update_code_fence(raw_line, code_fence)
         if is_code_line:
-            if current_clause is not None:
-                current_clause.lines.append(raw_line.rstrip())
+            append_body_line(raw_line.rstrip())
             continue
 
-        stripped_left = raw_line.lstrip()
+        # По правилам CommonMark строка с отступом >= 4 пробелов (или табом) —
+        # это indented code block, а НЕ заголовок и НЕ новый пункт регламента.
+        if _leading_indent_columns(raw_line) >= 4:
+            append_body_line(raw_line.rstrip())
+            continue
+
+        stripped_left = raw_line.lstrip(" ")
 
         # 1. Проверяем, является ли строка заголовком Markdown (# .. ######).
         heading_match = _HEADING_RE.match(stripped_left)
@@ -181,6 +203,22 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
 
             if level == 1 and document_title is None and raw_title:
                 document_title = raw_title
+
+            clause_match = _match_heading_clause(raw_title, level=level)
+
+            # Непронумерованный подзаголовок глубже уровня текущего заголовочного пункта
+            # (например, "### Срок" внутри "## 4.1 Отчёт") остаётся частью этого пункта,
+            # чтобы текст под ним ("До пятницы") не терялся из поиска.
+            if (
+                clause_match is None
+                and current_clause is not None
+                and current_clause.heading_level is not None
+                and level > current_clause.heading_level
+            ):
+                current_clause.lines.append(raw_line.rstrip())
+                if not current_clause.has_body_content and raw_title:
+                    current_clause.pending_subheadings.append((level, raw_title))
+                continue
 
             if current_clause is not None:
                 is_parent_container = (
@@ -195,14 +233,16 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 if lvl >= level:
                     del section_titles[lvl]
 
-            clause_match = _match_heading_clause(raw_title, level=level)
             if clause_match is not None:
                 clause_id, heading_title = clause_match
                 if heading_title:
                     process = heading_title
-                    section_titles[level] = heading_title
+                    section_titles[level] = (heading_title, clause_id)
                 else:
-                    process = nearest_section_title(max_level=level) or f"Пункт {clause_id}"
+                    process = (
+                        nearest_section_title(clause_id, max_level=level)
+                        or f"Пункт {clause_id}"
+                    )
 
                 current_clause = _DraftClause(
                     clause_id=clause_id,
@@ -211,13 +251,12 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 )
             elif raw_title:
                 # Обычный заголовок раздела без номера пункта (например, "## Раздел 4. Отчётность").
-                section_titles[level] = raw_title
+                section_titles[level] = (raw_title, None)
             continue
 
         # 2. Проверяем, не начинается ли пронумерованный пункт прямо в тексте ("4.2. Текст...").
         # Это работает и под обычным заголовком раздела, и после заголовка другого пункта ("## 4.1 ...").
-        indent = len(raw_line) - len(stripped_left)
-        inline_match = _INLINE_CLAUSE_RE.match(stripped_left) if indent < 4 else None
+        inline_match = _INLINE_CLAUSE_RE.match(stripped_left)
         if inline_match is not None:
             inline_id = inline_match.group("clause_id")
             if current_clause is not None:
@@ -226,12 +265,6 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                     and inline_id.startswith(f"{current_clause.clause_id}.")
                 )
                 finalize_clause(current_clause, allow_empty_container=is_child_of_heading)
-                if current_clause.heading_level is not None and not is_child_of_heading:
-                    # Если за "## 4.1 ..." идёт соседний пункт "4.2. ...", сбрасываем заголовок 4.1,
-                    # чтобы 4.2 унаследовал родительский раздел, а не название пункта 4.1.
-                    for lvl in list(section_titles):
-                        if lvl >= current_clause.heading_level:
-                            del section_titles[lvl]
 
             body_start = inline_match.group("body_start").strip()
             # Если жирный шрифт открылся перед номером ("**4.2. Заголовок.** Текст"),
@@ -239,18 +272,18 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             if inline_match.group("bold") and not inline_match.group("bold_end"):
                 body_start = f"**{body_start}"
 
-            process = nearest_section_title() or f"Пункт {inline_id}"
+            process = nearest_section_title(inline_id) or f"Пункт {inline_id}"
             current_clause = _DraftClause(
                 clause_id=inline_id,
                 process=process,
                 heading_level=None,
                 lines=[body_start],
+                has_body_content=bool(body_start),
             )
             continue
 
         # 3. Обычная строка текста — дописываем её в текущий открытый пункт.
-        if current_clause is not None:
-            current_clause.lines.append(raw_line.rstrip())
+        append_body_line(raw_line.rstrip())
 
     if current_clause is not None:
         finalize_clause(current_clause, allow_empty_container=False)
@@ -264,6 +297,19 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     return clauses
 
 
+def _leading_indent_columns(raw_line: str) -> int:
+    """Посчитать ширину начального отступа строки в колонках по правилам CommonMark."""
+    cols = 0
+    for ch in raw_line:
+        if ch == " ":
+            cols += 1
+        elif ch == "\t":
+            cols += 4 - (cols % 4)
+        else:
+            break
+    return cols
+
+
 def _update_code_fence(
     raw_line: str,
     current_fence: tuple[str, int] | None,
@@ -272,11 +318,11 @@ def _update_code_fence(
 
     Возвращает `(новое_состояние_границы, относится_ли_строка_к_блоку_кода)`.
     """
+    indent_cols = _leading_indent_columns(raw_line)
     stripped_left = raw_line.lstrip(" ")
-    indent = len(raw_line) - len(stripped_left)
 
     if current_fence is None:
-        if indent < 4 and not raw_line.startswith("\t"):
+        if indent_cols < 4:
             backtick_match = _OPEN_BACKTICK_FENCE_RE.match(stripped_left)
             if backtick_match:
                 return ("`", len(backtick_match.group(1))), True
@@ -286,7 +332,7 @@ def _update_code_fence(
         return None, False
 
     fence_char, fence_len = current_fence
-    if indent < 4 and not raw_line.startswith("\t"):
+    if indent_cols < 4:
         closing_candidate = stripped_left.rstrip(" \t")
         if len(closing_candidate) >= fence_len and set(closing_candidate) == {fence_char}:
             return None, True

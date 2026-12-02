@@ -199,7 +199,12 @@ class RegulationStore:
 
             next_versions = dict(current)
             next_versions[clean_version] = record
-            self._write_registry_unlocked(next_versions)
+            try:
+                self._write_registry_unlocked(next_versions)
+            except Exception as exc:  # noqa: BLE001 — контракт upload_markdown возвращает RegulationIndexingError
+                raise RegulationIndexingError(
+                    f"Не удалось зафиксировать начало индексации версии '{clean_version}': {exc}"
+                ) from exc
             self._versions = next_versions
 
         try:

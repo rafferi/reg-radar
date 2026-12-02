@@ -26,6 +26,7 @@ import numpy as np
 _TOKEN_RE = re.compile(r"[а-яёa-z0-9]+", re.IGNORECASE)
 
 DEFAULT_ONNX_REPO_ID = "Xenova/multilingual-e5-small"
+DEFAULT_ONNX_REVISION = "761b726dd34fb83930e26aab4e9ac3899aa1fa78"
 DEFAULT_ONNX_MODEL_FILE = "onnx/model_quantized.onnx"
 DEFAULT_ONNX_TOKENIZER_FILE = "tokenizer.json"
 
@@ -64,6 +65,7 @@ class LocalOnnxEmbedder:
         self,
         *,
         repo_id: str | None = None,
+        revision: str | None = None,
         model_filename: str = DEFAULT_ONNX_MODEL_FILE,
         tokenizer_filename: str = DEFAULT_ONNX_TOKENIZER_FILE,
         cache_dir: str | Path | None = None,
@@ -81,17 +83,42 @@ class LocalOnnxEmbedder:
             raise ValueError("batch_size должен быть положительным целым числом.")
 
         self._repo_id = (repo_id or os.getenv("RADAR_ONNX_MODEL") or DEFAULT_ONNX_REPO_ID).strip()
+        env_revision = (os.getenv("RADAR_ONNX_REVISION") or "").strip() or None
+        if revision is not None:
+            self._revision = revision.strip()
+        elif env_revision is not None:
+            self._revision = env_revision
+        elif self._repo_id == DEFAULT_ONNX_REPO_ID:
+            self._revision = DEFAULT_ONNX_REVISION
+        else:
+            self._revision = "main"
+        if not self._revision:
+            raise ValueError("revision не должен быть пустым.")
+
         self._model_filename = model_filename
         self._tokenizer_filename = tokenizer_filename
         self._max_length = max_length
         self._batch_size = batch_size
         self._local_files_only = local_files_only
-        self._model_name = model_name or self._repo_id
 
         if use_e5_prefixes is None:
             self._use_e5_prefixes = "e5" in self._repo_id.lower()
         else:
             self._use_e5_prefixes = use_e5_prefixes
+
+        # Включаем в идентификатор совместимости ревизию и все параметры, влияющие на векторы:
+        # при смене квантизации, ревизии, max_length или префиксов E5 поиск не перепутает индексы.
+        if model_name is not None:
+            self._model_name = model_name
+        else:
+            self._model_name = (
+                f"{self._repo_id}@{self._revision}"
+                f"|file={self._model_filename}"
+                f"|tok={self._tokenizer_filename}"
+                f"|max_len={self._max_length}"
+                f"|e5={int(self._use_e5_prefixes)}"
+                f"|pool=mean|norm=l2"
+            )
 
         if cache_dir is not None:
             self._cache_dir = Path(cache_dir)
@@ -112,6 +139,10 @@ class LocalOnnxEmbedder:
     @property
     def model_name(self) -> str:
         return self._model_name
+
+    @property
+    def revision(self) -> str:
+        return self._revision
 
     @property
     def cache_dir(self) -> Path:
@@ -155,12 +186,14 @@ class LocalOnnxEmbedder:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             model_path = hf_hub_download(
                 repo_id=self._repo_id,
+                revision=self._revision,
                 filename=self._model_filename,
                 cache_dir=str(self._cache_dir),
                 local_files_only=self._local_files_only,
             )
             tokenizer_path = hf_hub_download(
                 repo_id=self._repo_id,
+                revision=self._revision,
                 filename=self._tokenizer_filename,
                 cache_dir=str(self._cache_dir),
                 local_files_only=self._local_files_only,
@@ -329,11 +362,11 @@ class LocalHashEmbedder:
     - возвращает L2-нормированные векторы для косинусного расстояния в Chroma.
     """
 
-    def __init__(self, *, dimensions: int = 256, model_name: str = "local-hash-v1") -> None:
+    def __init__(self, *, dimensions: int = 256, model_name: str | None = None) -> None:
         if dimensions <= 0:
             raise ValueError("dimensions должен быть положительным целым числом.")
         self._dimensions = dimensions
-        self._model_name = model_name
+        self._model_name = model_name or f"local-hash-v1|dim={dimensions}"
 
     @property
     def model_name(self) -> str:
