@@ -1,0 +1,223 @@
+"""Утилиты извлечения текста (HTML, PDF), нормализации URL, дат и хеширования (Issue #3)."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date, datetime
+from email.utils import parsedate_to_datetime
+from io import BytesIO
+from pathlib import PurePosixPath
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+from bs4 import BeautifulSoup
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
+
+_RUSSIAN_MONTHS: dict[str, int] = {
+    "января": 1,
+    "февраля": 2,
+    "марта": 3,
+    "апреля": 4,
+    "мая": 5,
+    "июня": 6,
+    "июля": 7,
+    "августа": 8,
+    "сентября": 9,
+    "октября": 10,
+    "ноября": 11,
+    "декабря": 12,
+}
+
+_DATE_DMY_RE = re.compile(r"\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b")
+_DATE_ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_DATE_RU_TEXT_RE = re.compile(
+    r"\b(\d{1,2})\s+(" + "|".join(_RUSSIAN_MONTHS.keys()) + r")\s+(\d{4})\b",
+    re.IGNORECASE,
+)
+
+# Параметры отслеживания, не влияющие на идентичность документа
+_TRACKING_QUERY_PARAMS = frozenset({
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "fbclid",
+    "gclid",
+})
+
+# Теги, которые удаляем при извлечении основного текста из HTML
+_NOISE_TAGS = ("script", "style", "noscript", "svg", "iframe", "nav", "footer", "header")
+
+
+class PdfExtractionError(RuntimeError):
+    """Ошибка извлечения текста из PDF (битый файл или отсутствует текстовый слой)."""
+
+
+def normalize_text(text: str) -> str:
+    """Нормализовать переводы строк и лишние пробелы, сохранив структуру абзацев."""
+    unified = text.replace("\r\n", "\n").replace("\r", "\n").replace("\u00a0", " ")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in unified.split("\n")]
+    non_empty_blocks: list[str] = []
+    previous_blank = False
+    for line in lines:
+        if not line:
+            if not previous_blank and non_empty_blocks:
+                non_empty_blocks.append("")
+            previous_blank = True
+        else:
+            non_empty_blocks.append(line)
+            previous_blank = False
+    return "\n".join(non_empty_blocks).strip()
+
+
+def compute_content_hash(text: str) -> str:
+    """Вычислить SHA-256 хеш нормализованного текста редакции."""
+    normalized = normalize_text(text)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def canonicalize_url(url: str, *, base_url: str | None = None) -> str:
+    """Привести URL публикации к каноническому виду для устойчивой дедупликации."""
+    resolved = urljoin(base_url, url.strip()) if base_url else url.strip()
+    parts = urlsplit(resolved)
+    scheme = (parts.scheme or "https").lower()
+    netloc = parts.netloc.lower()
+    if scheme == "https" and netloc.endswith(":443"):
+        netloc = netloc[:-4]
+    elif scheme == "http" and netloc.endswith(":80"):
+        netloc = netloc[:-3]
+
+    path = re.sub(r"/{2,}", "/", parts.path or "/")
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+
+    filtered_query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=False)
+        if key.lower() not in _TRACKING_QUERY_PARAMS
+    ]
+    filtered_query.sort()
+    query = urlencode(filtered_query)
+
+    return urlunsplit((scheme, netloc, path, query, ""))
+
+
+def parse_publication_date(raw: str | None) -> date | None:
+    """Извлечь дату публикации из строк формата DD.MM.YYYY, YYYY-MM-DD, '1 декабря 2026' или RFC 2822."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+
+    iso_match = _DATE_ISO_RE.search(cleaned)
+    if iso_match:
+        year, month, day = map(int, iso_match.groups())
+        try:
+            return date(year, month, day)
+        except ValueError:
+            pass
+
+    dmy_match = _DATE_DMY_RE.search(cleaned)
+    if dmy_match:
+        day, month, year = map(int, dmy_match.groups())
+        try:
+            return date(year, month, day)
+        except ValueError:
+            pass
+
+    ru_match = _DATE_RU_TEXT_RE.search(cleaned)
+    if ru_match:
+        day = int(ru_match.group(1))
+        month = _RUSSIAN_MONTHS[ru_match.group(2).lower()]
+        year = int(ru_match.group(3))
+        try:
+            return date(year, month, day)
+        except ValueError:
+            pass
+
+    try:
+        parsed_dt: datetime = parsedate_to_datetime(cleaned)
+        return parsed_dt.date()
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_title_from_html(html: str) -> str | None:
+    """Извлечь заголовок публикации из HTML (с приоритетом h1 -> og:title -> title)."""
+    soup = BeautifulSoup(html, "html.parser")
+    h1 = soup.find("h1")
+    if h1:
+        text = normalize_text(h1.get_text(" ", strip=True))
+        if text:
+            return text
+
+    og_title = soup.find("meta", attrs={"property": "og:title"})
+    if og_title and og_title.get("content"):
+        text = normalize_text(str(og_title["content"]))
+        if text:
+            return text
+
+    if soup.title:
+        text = normalize_text(soup.title.get_text(" ", strip=True))
+        if text:
+            return text
+
+    return None
+
+
+def extract_text_from_html(html: str) -> str:
+    """Извлечь очищенный текст публикации из HTML-страницы."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup.find_all(_NOISE_TAGS):
+        tag.decompose()
+
+    # Предпочитаем основной контейнер контента, если он есть на странице ЦБ
+    container = (
+        soup.find("main")
+        or soup.find("article")
+        or soup.find(attrs={"class": re.compile(r"(landing-text|content|document|news-content)", re.IGNORECASE)})
+        or soup.body
+        or soup
+    )
+    raw_text = container.get_text("\n", strip=True)
+    return normalize_text(raw_text)
+
+
+def extract_text_from_pdf(data: bytes) -> str:
+    """Извлечь текст из PDF с текстовым слоем.
+
+    Raises:
+        PdfExtractionError: если файл повреждён или не содержит текстового слоя (скан).
+    """
+    if not data:
+        raise PdfExtractionError("Пустой PDF-файл")
+
+    try:
+        reader = PdfReader(BytesIO(data))
+    except (PdfReadError, Exception) as exc:
+        raise PdfExtractionError(f"Не удалось прочитать PDF: {exc}") from exc
+
+    page_texts: list[str] = []
+    for page in reader.pages:
+        try:
+            extracted = page.extract_text() or ""
+        except Exception as exc:
+            raise PdfExtractionError(f"Ошибка чтения страницы PDF: {exc}") from exc
+        cleaned = normalize_text(extracted)
+        if cleaned:
+            page_texts.append(cleaned)
+
+    full_text = normalize_text("\n\n".join(page_texts))
+    if not full_text:
+        raise PdfExtractionError("PDF не содержит текстового слоя (вероятно, скан — требуется ручная проверка)")
+    return full_text
+
+
+def sanitize_filename(name: str, *, default: str = "attachment.bin") -> str:
+    """Очистить имя файла для безопасного сохранения на диск (в том числе на Windows)."""
+    basename = PurePosixPath(name.replace("\\", "/")).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", basename).strip("._")
+    return cleaned or default
