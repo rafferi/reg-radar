@@ -27,34 +27,37 @@ from radar.ingest.parser import (
 )
 from radar.ingest.schemas import FetchedPublication, RawAttachment
 
-DEFAULT_CBR_SECTION_URL = "https://www.cbr.ru/queries/rsddoc/lka"
+DEFAULT_CBR_SECTION_URL = "https://www.cbr.ru/analytics/na_vr/"
 DEFAULT_CBR_USER_AGENT = "RegRadar/0.1 (+https://github.com/rafferi/reg-radar)"
 
 # Типовые ссылки на документы и вложения Банка России
 _CBR_DOC_LINK_PATTERNS = (
+    re.compile(r"/Queries/UniDbQuery/File/\d+(?:/\d+)*", re.IGNORECASE),
     re.compile(r"/Crosscut/LawActs/File/\d+", re.IGNORECASE),
     re.compile(r"/na/\d+", re.IGNORECASE),
-    re.compile(r"/press/event/\?id=\d+", re.IGNORECASE),
+    re.compile(r"/press/event/?\?.*?\bid=\d+", re.IGNORECASE),
     re.compile(r"/queries/rsddoc/", re.IGNORECASE),
-    re.compile(r"\.pdf(?:\?.*)?$", re.IGNORECASE),
 )
 
-_CBR_NUMERIC_ID_PATTERNS = (
-    re.compile(r"/Crosscut/LawActs/File/(\d+)", re.IGNORECASE),
-    re.compile(r"/na/(\d+)", re.IGNORECASE),
-    re.compile(r"[?&]id=(\d+)", re.IGNORECASE),
+_CBR_TYPED_ID_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("unidb", re.compile(r"/Queries/UniDbQuery/File/(\d+(?:/\d+)*)", re.IGNORECASE)),
+    ("lawact", re.compile(r"/Crosscut/LawActs/File/(\d+)", re.IGNORECASE)),
+    ("na", re.compile(r"/na/(\d+)", re.IGNORECASE)),
+    ("event", re.compile(r"/press/event/?\?.*?\bid=(\d+)", re.IGNORECASE)),
 )
 
 
 def build_cbr_external_id(canonical_url: str) -> str:
-    """Сформировать устойчивый внешний ID публикации Банка России по каноническому URL."""
-    for pattern in _CBR_NUMERIC_ID_PATTERNS:
-        match = pattern.search(canonical_url)
+    """Сформировать устойчивый внешний ID публикации Банка России с учётом типа ссылки."""
+    norm_url = canonicalize_url(canonical_url)
+    for link_kind, pattern in _CBR_TYPED_ID_PATTERNS:
+        match = pattern.search(norm_url)
         if match:
-            return f"cbr-{match.group(1)}"
+            raw_id = match.group(1).replace("/", "-")
+            return f"cbr-{link_kind}-{raw_id}"
 
-    digest = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()[:16]
-    return f"cbr-{digest}"
+    digest = hashlib.sha256(norm_url.encode("utf-8")).hexdigest()[:16]
+    return f"cbr-url-{digest}"
 
 
 def _is_pdf_response(url: str, content_type: str, content: bytes) -> bool:
@@ -69,6 +72,8 @@ def _is_pdf_response(url: str, content_type: str, content: bytes) -> bool:
 def _looks_like_cbr_document_link(href: str) -> bool:
     if not href or href.startswith(("#", "javascript:", "mailto:")):
         return False
+    if urlsplit(href).path.lower().endswith(".pdf"):
+        return True
     return any(pattern.search(href) for pattern in _CBR_DOC_LINK_PATTERNS)
 
 
@@ -77,17 +82,19 @@ def _extract_pdf_attachment_urls(html: str, page_url: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     seen: set[str] = set()
     urls: list[str] = []
+    canonical_page_url = canonicalize_url(page_url)
     for anchor in soup.find_all("a", href=True):
         href = str(anchor["href"]).strip()
         if not href:
             continue
         full_url = canonicalize_url(href, base_url=page_url)
-        lowered = full_url.lower()
-        if (
-            (lowered.endswith(".pdf") or "/crosscut/lawacts/file/" in lowered)
-            and full_url not in seen
-            and full_url != canonicalize_url(page_url)
-        ):
+        path_lower = urlsplit(full_url).path.lower()
+        is_attachment = (
+            path_lower.endswith(".pdf")
+            or "/crosscut/lawacts/file/" in path_lower
+            or "/queries/unidbquery/file/" in path_lower
+        )
+        if is_attachment and full_url not in seen and full_url != canonical_page_url:
             seen.add(full_url)
             urls.append(full_url)
     return urls

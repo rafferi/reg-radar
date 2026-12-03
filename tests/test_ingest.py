@@ -159,13 +159,13 @@ def test_parse_cbr_listing_html_and_rss() -> None:
       </table>
     </body></html>
     """
-    links = parse_cbr_listing_html(listing_html, base_url="https://www.cbr.ru/queries/rsddoc/lka")
+    links = parse_cbr_listing_html(listing_html, base_url="https://www.cbr.ru/analytics/na_vr/")
     assert len(links) == 2
     assert links[0].url == "https://www.cbr.ru/na/6900"
-    assert links[0].external_id == "cbr-6900"
+    assert links[0].external_id == "cbr-na-6900"
     assert links[0].published_on == date(2026, 12, 2)
     assert links[1].url == "https://www.cbr.ru/Crosscut/LawActs/File/90538"
-    assert links[1].external_id == "cbr-90538"
+    assert links[1].external_id == "cbr-lawact-90538"
 
     rss_xml = """<?xml version="1.0" encoding="utf-8"?>
     <rss version="2.0"><channel>
@@ -178,16 +178,18 @@ def test_parse_cbr_listing_html_and_rss() -> None:
     """
     rss_links = parse_cbr_rss(rss_xml, base_url="https://www.cbr.ru/rss/RssNews")
     assert len(rss_links) == 1
-    assert rss_links[0].external_id == "cbr-7001"
+    assert rss_links[0].external_id == "cbr-na-7001"
     assert rss_links[0].published_on == date(2026, 12, 1)
 
 
-def test_build_cbr_external_id_is_deterministic() -> None:
-    assert build_cbr_external_id("https://www.cbr.ru/Crosscut/LawActs/File/12345") == "cbr-12345"
+def test_build_cbr_external_id_is_deterministic_and_typed() -> None:
+    assert build_cbr_external_id("https://www.cbr.ru/Crosscut/LawActs/File/12345") == "cbr-lawact-12345"
+    assert build_cbr_external_id("https://www.cbr.ru/na/12345") == "cbr-na-12345"
+    assert build_cbr_external_id("https://www.cbr.ru/Queries/UniDbQuery/File/90134/8644") == "cbr-unidb-90134-8644"
     id_a = build_cbr_external_id("https://www.cbr.ru/custom/doc")
     id_b = build_cbr_external_id("https://www.cbr.ru/custom/doc")
     assert id_a == id_b
-    assert id_a.startswith("cbr-")
+    assert id_a.startswith("cbr-url-")
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +244,7 @@ def test_acceptance_load_twice_then_update_text_produces_one_pub_two_revisions(t
             assert res1.revision == 1
             assert repo.count_publications() == 1
             assert repo.count_revisions() == 1
-            assert pub1.external_id == "cbr-6900"
+            assert pub1.external_id == "cbr-na-6900"
             assert pub1.latest_revision is not None
             assert pub1.latest_revision.published_on == date(2026, 12, 2)
             assert "Первая редакция" in pub1.latest_revision.extracted_text
@@ -278,7 +280,7 @@ def test_acceptance_load_twice_then_update_text_produces_one_pub_two_revisions(t
             # Итоговая сверка: ровно 1 публикация и 2 редакции с разными хешами и оригиналами
             assert repo.count_publications() == 1
             assert repo.count_revisions() == 2
-            stored = repo.get_by_external_id("cbr", "cbr-6900")
+            stored = repo.get_by_external_id("cbr", "cbr-na-6900")
             assert stored is not None
             assert len(stored.revisions) == 2
             assert stored.revisions[0].revision == 1
@@ -344,7 +346,7 @@ def test_section_crawl_handles_partial_failure_and_unreadable_pdf(tmp_path: Path
             assert repo.count_publications() == 2
             assert repo.count_revisions() == 2
 
-            scan_pub = repo.get_by_external_id("cbr", "cbr-202")
+            scan_pub = repo.get_by_external_id("cbr", "cbr-lawact-202")
             assert scan_pub is not None
             assert scan_pub.latest_revision is not None
             assert scan_pub.latest_revision.extraction_status == "needs_review"
@@ -359,5 +361,158 @@ def test_section_crawl_handles_partial_failure_and_unreadable_pdf(tmp_path: Path
             assert report2.error_count == 1
             assert repo.count_publications() == 2
             assert repo.count_revisions() == 2
+    finally:
+        repo.close()
+
+
+# ---------------------------------------------------------------------------
+# Регрессионные тесты по замечаниям ревью PR #21
+# ---------------------------------------------------------------------------
+
+
+def test_official_na_vr_unidb_query_links_are_discovered_and_ingested(tmp_path: Path) -> None:
+    """Ссылки вида /Queries/UniDbQuery/File/... из раздела cbr.ru/analytics/na_vr/ распознаются и сохраняются."""
+    section_url = "https://www.cbr.ru/analytics/na_vr/"
+    doc_url = "https://www.cbr.ru/Queries/UniDbQuery/File/90134/8644"
+    listing_html = """
+    <html><body>
+      <div class="table-wrapper">
+        <table>
+          <tr>
+            <td>03.12.2026</td>
+            <td><a href="/Queries/UniDbQuery/File/90134/8644">Указание Банка России № 6950-У</a></td>
+          </tr>
+        </table>
+      </div>
+    </body></html>
+    """
+    pdf_bytes = _make_pdf_with_text("Official CBR UniDbQuery Act 6950-U")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = canonicalize_url(str(request.url))
+        if url == canonicalize_url(section_url):
+            return httpx.Response(200, text=listing_html, headers={"content-type": "text/html; charset=utf-8"})
+        if url == doc_url:
+            return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/pdf"})
+        return httpx.Response(404)
+
+    repo = PublicationRepository("sqlite:///:memory:")
+    repo.init_db()
+    artifacts = FileArtifactStore(tmp_path / "raw")
+
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            adapter = CbrAdapter(section_url=section_url, http_client=client)
+            service = IngestService(adapter=adapter, repository=repo, artifact_store=artifacts)
+
+            report = service.run_section()
+            assert report.total_seen == 1
+            assert report.created_count == 1
+            assert report.error_count == 0
+            assert repo.count_publications() == 1
+            assert repo.count_revisions() == 1
+
+            stored = repo.get_by_external_id("cbr", "cbr-unidb-90134-8644")
+            assert stored is not None
+            assert stored.canonical_url == doc_url
+            assert stored.latest_revision is not None
+            assert stored.latest_revision.published_on == date(2026, 12, 3)
+            assert "Official CBR UniDbQuery Act 6950-U" in stored.latest_revision.extracted_text
+            assert stored.latest_revision.original_path is not None
+            assert (tmp_path / "raw" / stored.latest_revision.original_path).exists()
+    finally:
+        repo.close()
+
+
+def test_different_link_types_with_same_numeric_id_do_not_collide(tmp_path: Path) -> None:
+    """/na/12345 и /Crosscut/LawActs/File/12345 сохраняются как две разные публикации, а повтор не создаёт дубль."""
+    na_url = "https://www.cbr.ru/na/12345"
+    lawact_url = "https://www.cbr.ru/Crosscut/LawActs/File/12345"
+    lawact_pdf = _make_pdf_with_text("LawAct PDF document 12345")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = canonicalize_url(str(request.url))
+        if url == na_url:
+            return httpx.Response(
+                200,
+                text="<html><body><main><h1>Документ NA 12345</h1><p>Текст страницы NA.</p></main></body></html>",
+                headers={"content-type": "text/html; charset=utf-8"},
+            )
+        if url == lawact_url:
+            return httpx.Response(200, content=lawact_pdf, headers={"content-type": "application/pdf"})
+        return httpx.Response(404)
+
+    repo = PublicationRepository("sqlite:///:memory:")
+    repo.init_db()
+    artifacts = FileArtifactStore(tmp_path / "raw")
+
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            adapter = CbrAdapter(http_client=client)
+            service = IngestService(adapter=adapter, repository=repo, artifact_store=artifacts)
+
+            res_na, pub_na = service.ingest_url(na_url)
+            res_law, pub_law = service.ingest_url(lawact_url)
+
+            assert res_na.outcome == "created"
+            assert res_law.outcome == "created"
+            assert pub_na.id != pub_law.id
+            assert pub_na.external_id == "cbr-na-12345"
+            assert pub_law.external_id == "cbr-lawact-12345"
+            assert repo.count_publications() == 2
+            assert repo.count_revisions() == 2
+
+            # Повторная загрузка того же документа по-прежнему идемпотентна
+            res_na_repeat, _ = service.ingest_url(na_url + "/?utm_source=repeat#section")
+            assert res_na_repeat.outcome == "unchanged"
+            assert res_na_repeat.publication_id == pub_na.id
+            assert repo.count_publications() == 2
+            assert repo.count_revisions() == 2
+    finally:
+        repo.close()
+
+
+def test_pdf_attachment_with_query_params_is_downloaded_and_saved(tmp_path: Path) -> None:
+    """PDF-вложение со ссылкой вида notice.pdf?download=1 скачивается, индексируется и сохраняется на диск."""
+    doc_url = "https://www.cbr.ru/na/7777"
+    pdf_url = "https://www.cbr.ru/files/notice.pdf?download=1"
+    pdf_bytes = _make_pdf_with_text("Notice attachment with query parameters")
+
+    html = """
+    <html><body><main>
+      <h1>Информационное сообщение ЦБ РФ</h1>
+      <p>Смотрите приложенный файл.</p>
+      <a href="/files/notice.pdf?download=1">Скачать уведомление (PDF)</a>
+    </main></body></html>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = canonicalize_url(str(request.url))
+        if url == doc_url:
+            return httpx.Response(200, text=html, headers={"content-type": "text/html; charset=utf-8"})
+        if url == pdf_url:
+            return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/pdf"})
+        return httpx.Response(404)
+
+    raw_dir = tmp_path / "raw"
+    repo = PublicationRepository("sqlite:///:memory:")
+    repo.init_db()
+    artifacts = FileArtifactStore(raw_dir)
+
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            adapter = CbrAdapter(http_client=client)
+            service = IngestService(adapter=adapter, repository=repo, artifact_store=artifacts)
+
+            result, pub = service.ingest_url(doc_url)
+            assert result.outcome == "created"
+            assert pub.latest_revision is not None
+            assert pub.latest_revision.extraction_status == "ok"
+            assert "Notice attachment with query parameters" in pub.latest_revision.extracted_text
+            assert len(pub.latest_revision.attachment_paths) == 1
+            saved_attachment = raw_dir / pub.latest_revision.attachment_paths[0]
+            assert saved_attachment.name == "notice.pdf"
+            assert saved_attachment.exists()
+            assert saved_attachment.read_bytes() == pdf_bytes
     finally:
         repo.close()
