@@ -415,6 +415,85 @@ def test_parser_supports_top_level_single_number_clauses_distinct_from_nested_li
     assert "2. Отправляет отчёт." in clauses2[0].text
 
 
+def test_parser_returns_to_top_level_numbering_after_subclause() -> None:
+    """Регрессия P1 (parser.py:287): в цепочке '1.' -> '1.1.' -> '2.' сохраняются все 3 пункта."""
+    markdown = """# Учебный регламент
+
+## Ежемесячная отчётность
+
+1. Проверить
+1.1. Сверить поля
+2. Отправить
+"""
+    clauses = parse_regulation_markdown(markdown)
+    assert [c.clause_id for c in clauses] == ["1", "1.1", "2"]
+    assert [c.text for c in clauses] == ["Проверить", "Сверить поля", "Отправить"]
+    assert all(c.process == "Ежемесячная отчётность" for c in clauses)
+
+    # Проверяем также более глубокую смешанную цепочку с вложенным списком внутри 1.1.
+    deeper = """## Ежемесячная отчётность
+
+1. Проверить
+1.1. Сверить поля:
+   1. Поле «Вид операции».
+   2. Поле «Сумма».
+1.2. Зафиксировать результат
+2. Отправить
+2.1. Подтвердить получение
+3. Закрыть период
+"""
+    clauses2 = parse_regulation_markdown(deeper)
+    assert [c.clause_id for c in clauses2] == ["1", "1.1", "1.2", "2", "2.1", "3"]
+    assert "   1. Поле «Вид операции»." in clauses2[1].text
+    assert clauses2[3].text == "Отправить"
+    assert clauses2[5].text == "Закрыть период"
+
+
+def test_parser_recognizes_standalone_empty_clause_line() -> None:
+    """Регрессия P2 (parser.py:57): отдельная строка '4.3.' без текста — начало пункта, а не хвост 4.2."""
+    trailing_empty = """## Ежемесячная отчётность
+
+4.2. Подготовить отчёт.
+
+4.3.
+"""
+    with pytest.raises(RegulationParseError, match="4.3"):
+        parse_regulation_markdown(trailing_empty)
+
+    middle_empty = """## Ежемесячная отчётность
+
+4.2. Подготовить отчёт.
+
+4.3.
+4.4. Отправить отчёт.
+"""
+    with pytest.raises(RegulationParseError, match="4.3"):
+        parse_regulation_markdown(middle_empty)
+
+    # Если текст идёт со следующей строки после '4.3.', пункт 4.3 корректно собирается.
+    next_line_body = """## Ежемесячная отчётность
+
+4.2. Подготовить отчёт.
+
+4.3.
+Текст пункта 4.3 со следующей строки.
+"""
+    clauses = parse_regulation_markdown(next_line_body)
+    assert [c.clause_id for c in clauses] == ["4.2", "4.3"]
+    assert clauses[0].text == "Подготовить отчёт."
+    assert clauses[1].text == "Текст пункта 4.3 со следующей строки."
+
+    # Пустая верхнеуровневая строка '2.' без текста также отклоняется.
+    empty_top_level = """## Раздел
+
+1. Проверить.
+
+2.
+"""
+    with pytest.raises(RegulationParseError, match="2"):
+        parse_regulation_markdown(empty_top_level)
+
+
 # ---------------------------------------------------------------------------
 # 3. Адаптеры эмбеддингов (embeddings.py)
 # ---------------------------------------------------------------------------
@@ -665,6 +744,32 @@ def test_onnx_embedder_compatibility_key_includes_revision_and_vector_settings(
         other_store = RegulationStore(embedder=incompatible, persist_dir=onnx_dir)
         with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
             other_store.search("ежемесячный отчёт")
+
+    # Регрессия P2 (embeddings.py:118): даже при одинаковом пользовательском model_name
+    # разные SHA или настройки векторизации дают разные ключи совместимости.
+    alias_dir = tmp_path / "onnx_alias_compat_dir"
+    store_alias_a = RegulationStore(
+        embedder=StubOnnx(model_name="shared-alias", revision=sha_a, max_length=512),
+        persist_dir=alias_dir,
+    )
+    store_alias_a.upload_markdown(SYNTHETIC_REGULATION_V1, version="training-v1")
+
+    for incompatible_alias in (
+        StubOnnx(model_name="shared-alias", revision=sha_b, max_length=512),
+        StubOnnx(model_name="shared-alias", revision=sha_a, max_length=256),
+        StubOnnx(model_name="shared-alias", revision=sha_a, use_e5_prefixes=False),
+        StubOnnx(model_name="shared-alias", revision=sha_a, model_filename="onnx/model.onnx"),
+    ):
+        assert incompatible_alias.model_name != store_alias_a._embedder.model_name
+        store_alias_other = RegulationStore(embedder=incompatible_alias, persist_dir=alias_dir)
+        with pytest.raises(RegulationStoreError, match="Несовпадение модели эмбеддингов"):
+            store_alias_other.search("ежемесячный отчёт")
+
+    # Для LocalHashEmbedder с одинаковым model_name, но разной размерностью ключ тоже различается.
+    assert (
+        LocalHashEmbedder(model_name="shared-hash", dimensions=256).model_name
+        != LocalHashEmbedder(model_name="shared-hash", dimensions=128).model_name
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -115,19 +115,20 @@ class LocalOnnxEmbedder:
         else:
             self._use_e5_prefixes = use_e5_prefixes
 
-        # Включаем в идентификатор совместимости ревизию и все параметры, влияющие на векторы:
-        # при смене квантизации, ревизии, max_length или префиксов E5 поиск не перепутает индексы.
-        if model_name is not None:
-            self._model_name = model_name
-        else:
-            self._model_name = (
-                f"{self._repo_id}@{self._revision}"
-                f"|file={self._model_filename}"
-                f"|tok={self._tokenizer_filename}"
-                f"|max_len={self._max_length}"
-                f"|e5={int(self._use_e5_prefixes)}"
-                f"|pool=mean|norm=l2"
-            )
+        # Всегда включаем в ключ совместимости точную ревизию (SHA) и все параметры векторизации,
+        # даже если задано пользовательское model_name — иначе разные веса под одним именем
+        # прошли бы проверку совместимости со старым индексом.
+        base_name = (model_name or self._repo_id).strip()
+        if not base_name:
+            raise ValueError("model_name не должен быть пустым.")
+        self._model_name = (
+            f"{base_name}@{self._revision}"
+            f"|file={self._model_filename}"
+            f"|tok={self._tokenizer_filename}"
+            f"|max_len={self._max_length}"
+            f"|e5={int(self._use_e5_prefixes)}"
+            f"|pool=mean|norm=l2"
+        )
 
         if cache_dir is not None:
             self._cache_dir = Path(cache_dir)
@@ -375,7 +376,10 @@ class LocalHashEmbedder:
         if dimensions <= 0:
             raise ValueError("dimensions должен быть положительным целым числом.")
         self._dimensions = dimensions
-        self._model_name = model_name or f"local-hash-v1|dim={dimensions}"
+        base_name = (model_name or "local-hash-v1").strip()
+        if not base_name:
+            raise ValueError("model_name не должен быть пустым.")
+        self._model_name = f"{base_name}|dim={dimensions}"
 
     @property
     def model_name(self) -> str:

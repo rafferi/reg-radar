@@ -54,18 +54,18 @@ _HEADING_EXPLICIT_SINGLE_RE = re.compile(
 # - "4.2. Бухгалтер готовит выгрузку..."
 # - "**4.2.** Бухгалтер готовит выгрузку..."
 # - "п. 4.2.1. Срок проверки — 1 рабочий день."
+# - "4.3." (отдельная строка без текста — начнёт пункт и упадёт с ошибкой, если текста не будет)
 _INLINE_CLAUSE_RE = re.compile(
     r"^(?P<bold>\*\*)?"
     r"(?:(?:п\.?|пункт)\s*)?"
     r"(?P<clause_id>[1-9]\d{0,2}(?:\.\d{1,3})+)"
     r"\.?"
     r"(?P<bold_end>\*\*)?"
-    r"(?:\s+|[\-–—:]\s*)"
-    r"(?P<body_start>.+)$",
+    r"(?:(?:[\s:\-–—]+)(?P<body_start>.*))?$",
     re.IGNORECASE,
 )
 
-# Верхнеуровневый пункт вида "1. Текст..." / "**1.** Текст..." / "п. 1. Текст..."
+# Верхнеуровневый пункт вида "1. Текст..." / "**1.** Текст..." / "п. 1. Текст..." / "3."
 # (распознаётся только без отступа на верхнем уровне раздела, чтобы не путать
 # с вложенными нумерованными списками внутри пункта).
 _TOP_LEVEL_INLINE_CLAUSE_RE = re.compile(
@@ -73,8 +73,7 @@ _TOP_LEVEL_INLINE_CLAUSE_RE = re.compile(
     r"(?:(?:п\.?|пункт)\s*)?"
     r"(?P<clause_id>[1-9]\d{0,2})\."
     r"(?P<bold_end>\*\*)?"
-    r"(?:\s+|[\-–—:]\s*)"
-    r"(?P<body_start>.+)$",
+    r"(?:(?:[\s:\-–—]+)(?P<body_start>.*))?$",
     re.IGNORECASE,
 )
 
@@ -94,6 +93,7 @@ class _DraftClause:
     lines: list[str] = field(default_factory=list)
     has_body_content: bool = False
     pending_subheadings: list[tuple[int, str]] = field(default_factory=list)
+    in_nested_list: bool = False
 
 
 def compute_content_hash(markdown_text: str) -> str:
@@ -126,8 +126,8 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
 
     Поддерживает заголовки с номерами пунктов (`## 4.2 Подготовка отчёта`),
     непронумерованные подзаголовки внутри пункта (`### Срок`), составные пункты
-    в тексте (`4.2. Текст...`) и верхнеуровневые пункты (`1. Текст...`, `2. Текст...`),
-    отличая их от вложенных нумерованных списков.
+    в тексте (`4.2. Текст...`) и смешанную верхнеуровневую нумерацию (`1.` -> `1.1.` -> `2.`),
+    отличая её от вложенных нумерованных списков.
 
     Raises:
         RegulationParseError: если текст пуст, нет ни одного пронумерованного пункта,
@@ -146,6 +146,9 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
     document_title: str | None = None
     current_clause: _DraftClause | None = None
     code_fence: tuple[str, int] | None = None
+    # Состояние верхнеуровневой строчной нумерации в текущем разделе ("1." -> "1.1." -> "2.").
+    top_level_inline_active = False
+    last_top_level_num = 0
 
     def finalize_clause(draft: _DraftClause, *, allow_empty_container: bool) -> None:
         if not draft.has_body_content:
@@ -254,6 +257,10 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 finalize_clause(current_clause, allow_empty_container=is_parent_container)
                 current_clause = None
 
+            # Новый заголовок раздела/пункта сбрасывает строчный верхнеуровневый режим.
+            top_level_inline_active = False
+            last_top_level_num = 0
+
             # Сбрасываем заголовки текущего и более глубоких уровней.
             for lvl in list(section_titles):
                 if lvl >= level:
@@ -280,21 +287,38 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
             continue
 
         # 2. Проверяем, не начинается ли пронумерованный пункт прямо в тексте:
-        # - составные номера ("4.2. ...", "4.2.1. ...", "п. 4.2. ...");
+        # - составные номера ("4.2. ...", "4.2.1. ...", "4.3.", "п. 4.2. ...");
         # - верхнеуровневые номера ("1. ...", "2. ...") строго без отступа (indent == 0),
-        #   только когда мы не внутри заголовочного/составного пункта (чтобы отличать
-        #   верхнеуровневые пункты от вложенных нумерованных списков).
+        #   включая возврат к верхнему уровню в смешанной нумерации ("1." -> "1.1." -> "2.").
         inline_match = _INLINE_CLAUSE_RE.match(stripped_left)
+        matched_top_level_num: int | None = None
         if inline_match is None and indent_cols == 0:
-            allow_top_level_single = (
-                current_clause is None
-                or (
+            candidate_single = _TOP_LEVEL_INLINE_CLAUSE_RE.match(stripped_left)
+            if candidate_single is not None:
+                candidate_num = int(candidate_single.group("clause_id"))
+                if current_clause is None or (
                     current_clause.heading_level is None
                     and "." not in current_clause.clause_id
-                )
-            )
-            if allow_top_level_single:
-                inline_match = _TOP_LEVEL_INLINE_CLAUSE_RE.match(stripped_left)
+                ):
+                    inline_match = candidate_single
+                    matched_top_level_num = candidate_num
+                elif (
+                    top_level_inline_active
+                    and current_clause.heading_level is None
+                    and not current_clause.in_nested_list
+                    and candidate_num > last_top_level_num
+                ):
+                    inline_match = candidate_single
+                    matched_top_level_num = candidate_num
+                elif (
+                    top_level_inline_active
+                    and current_clause.heading_level is None
+                    and "." in current_clause.clause_id
+                    and candidate_num == 1
+                ):
+                    # Внутри составного подпункта (например, "1.1.") начался вложенный
+                    # нумерованный список с "1." — оставляем его частью текста подпункта.
+                    current_clause.in_nested_list = True
 
         if inline_match is not None:
             inline_id = inline_match.group("clause_id")
@@ -305,10 +329,14 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 )
                 finalize_clause(current_clause, allow_empty_container=is_child_of_heading)
 
-            body_start = inline_match.group("body_start").strip()
+            if matched_top_level_num is not None:
+                top_level_inline_active = True
+                last_top_level_num = max(last_top_level_num, matched_top_level_num)
+
+            body_start = (inline_match.group("body_start") or "").strip()
             # Если жирный шрифт открылся перед номером ("**4.2. Заголовок.** Текст"),
             # но не закрылся сразу после номера, возвращаем открывающие "**" к тексту.
-            if inline_match.group("bold") and not inline_match.group("bold_end"):
+            if body_start and inline_match.group("bold") and not inline_match.group("bold_end"):
                 body_start = f"**{body_start}"
 
             parent_title, parent_level = resolve_section_context(inline_id)
@@ -318,7 +346,7 @@ def parse_regulation_markdown(markdown_text: str) -> list[Clause]:
                 process=process,
                 heading_level=None,
                 owner_level=parent_level,
-                lines=[body_start],
+                lines=[body_start] if body_start else [],
                 has_body_content=bool(body_start),
             )
             continue
