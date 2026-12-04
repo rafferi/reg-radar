@@ -23,13 +23,23 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
     ? 'info'
     : 'neutral';
 
+  const getBorderLeft = (): string => {
+    if (publication.processing_status === 'pending') return '4px solid #60A5FA';
+    if (publication.processing_status === 'failed') return '4px solid #EF4444';
+    if (publication.decision === 'relevant') return '4px solid #7C5CFC';
+    if (publication.decision === 'needs_review') return '4px solid #F59E0B';
+    if (publication.decision === 'irrelevant') return '4px solid #94A3B8';
+    return '4px solid rgba(255, 255, 255, 0.5)';
+  };
+
   return (
     <div
       onClick={() => navigate(`/publication/${publication.id}`)}
       className="glass-card glass-card-hover cursor-pointer"
+      style={{ borderLeft: getBorderLeft() }}
     >
       <div className="flex items-start justify-between gap-3">
-        <h3 className="text-main font-semibold truncate" style={{ fontSize: '18px' }}>
+        <h3 className="text-main font-bold truncate" style={{ fontSize: '19px' }}>
           {publication.title}
         </h3>
         <Badge variant={variant} label={badge.label} />

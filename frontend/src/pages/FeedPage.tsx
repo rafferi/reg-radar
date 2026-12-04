@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Radar } from 'lucide-react';
+import { Radar, AlertTriangle, CheckCircle2, Loader2, FileText } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
 import PublicationCard from '../components/PublicationCard';
 import SourceIndicator from '../components/SourceIndicator';
@@ -35,6 +35,39 @@ export default function FeedPage() {
     { value: 'all', label: 'Все' },
     { value: 'attention', label: 'Требуют внимания' },
     { value: 'checked', label: 'Проверенные' },
+  ];
+
+  const kpiCards = [
+    {
+      label: 'Требуют внимания',
+      value: publications.filter(
+        (p) => p.decision === 'relevant' || p.decision === 'needs_review',
+      ).length,
+      icon: AlertTriangle,
+      color: '#F59E0B',
+      bg: 'rgba(245, 158, 11, 0.1)',
+    },
+    {
+      label: 'Релевантных',
+      value: publications.filter((p) => p.decision === 'relevant').length,
+      icon: CheckCircle2,
+      color: '#10B981',
+      bg: 'rgba(16, 185, 129, 0.1)',
+    },
+    {
+      label: 'Обработка',
+      value: publications.filter((p) => p.processing_status === 'pending').length,
+      icon: Loader2,
+      color: '#7C5CFC',
+      bg: 'rgba(124, 92, 252, 0.1)',
+    },
+    {
+      label: 'Всего',
+      value: publications.length,
+      icon: FileText,
+      color: '#1E1B4B',
+      bg: 'rgba(30, 27, 75, 0.1)',
+    },
   ];
 
   const pillClass = (active: boolean) =>
@@ -86,6 +119,36 @@ export default function FeedPage() {
             ))}
           </div>
         </header>
+
+        {/* KPI-панель */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+          {kpiCards.map((kpi, i) => (
+            <div
+              key={kpi.label}
+              className="glass-card animate-card-in flex items-center gap-3"
+              style={{ padding: '18px 20px', animationDelay: `${i * 0.06}s` }}
+            >
+              <div
+                className="flex items-center justify-center rounded-full"
+                style={{ width: '40px', height: '40px', background: kpi.bg, flexShrink: 0 }}
+              >
+                <kpi.icon
+                  size={20}
+                  style={{ color: kpi.color }}
+                  className={kpi.label === 'Обработка' ? 'animate-spin' : ''}
+                />
+              </div>
+              <div className="flex flex-col">
+                <span className="text-dark font-bold" style={{ fontSize: '26px', lineHeight: 1.1 }}>
+                  {kpi.value}
+                </span>
+                <span className="text-secondary" style={{ fontSize: '12px' }}>
+                  {kpi.label}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
 
         {/* Фильтры по источнику */}
         <div className="mb-4">

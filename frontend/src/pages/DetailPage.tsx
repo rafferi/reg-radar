@@ -55,13 +55,15 @@ export default function DetailPage() {
       <div
         className="animate-card-in"
         style={{
-          background: 'linear-gradient(135deg, rgba(124, 92, 252, 0.18), rgba(30, 27, 75, 0.10))',
+          background:
+            'linear-gradient(135deg, rgba(124, 92, 252, 0.28), rgba(96, 165, 250, 0.18) 50%, rgba(30, 27, 75, 0.14))',
           backdropFilter: 'blur(20px)',
           WebkitBackdropFilter: 'blur(20px)',
           border: '1px solid rgba(255, 255, 255, 0.4)',
           borderRadius: '24px',
           padding: '28px',
           marginBottom: '24px',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
         }}
       >
         <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>
