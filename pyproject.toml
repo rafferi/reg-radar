@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.7,<3.0",
     "chromadb>=0.5",
     "gigachat>=0.1.35",
+    "langgraph>=1.0",
     "numpy>=1.26",
     "onnxruntime>=1.18",
     "tokenizers>=0.19",
