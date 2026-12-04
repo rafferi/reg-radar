@@ -56,14 +56,16 @@ export default function DetailPage() {
         className="animate-card-in"
         style={{
           background:
-            'linear-gradient(135deg, rgba(124, 92, 252, 0.28), rgba(96, 165, 250, 0.18) 50%, rgba(30, 27, 75, 0.14))',
-          backdropFilter: 'blur(20px)',
-          WebkitBackdropFilter: 'blur(20px)',
+            'linear-gradient(135deg, rgba(124, 92, 252, 0.35), rgba(96, 165, 250, 0.25) 50%, rgba(30, 27, 75, 0.2))',
+          backdropFilter: 'blur(24px) saturate(1.3)',
+          WebkitBackdropFilter: 'blur(24px) saturate(1.3)',
           border: '1px solid rgba(255, 255, 255, 0.4)',
+          borderTop: '1px solid rgba(255, 255, 255, 0.6)',
           borderRadius: '24px',
           padding: '28px',
           marginBottom: '24px',
-          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.5)',
+          boxShadow:
+            '0 8px 32px rgba(31, 38, 135, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.5)',
         }}
       >
         <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>

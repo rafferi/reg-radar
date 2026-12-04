@@ -36,7 +36,13 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
     <div
       onClick={() => navigate(`/publication/${publication.id}`)}
       className="glass-card glass-card-hover cursor-pointer"
-      style={{ borderLeft: getBorderLeft() }}
+      style={{
+        borderLeft: getBorderLeft(),
+        backgroundColor: 'rgba(255, 255, 255, 0.35)',
+        backdropFilter: 'blur(28px) saturate(1.4)',
+        WebkitBackdropFilter: 'blur(28px) saturate(1.4)',
+        borderTop: '1px solid rgba(255, 255, 255, 0.7)',
+      }}
     >
       <div className="flex items-start justify-between gap-3">
         <h3 className="text-main font-bold truncate" style={{ fontSize: '19px' }}>

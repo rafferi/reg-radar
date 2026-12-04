@@ -6,6 +6,14 @@ interface MatchItemProps {
 }
 
 export default function MatchItem({ match }: MatchItemProps) {
+  const innerGlassStyle: React.CSSProperties = {
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    backdropFilter: 'blur(16px)',
+    WebkitBackdropFilter: 'blur(16px)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.5)',
+    borderRadius: '12px',
+  };
+
   return (
     <div className="glass-card animate-card-in">
       {/* Верхняя строка: чип с номером пункта + процесс */}
@@ -25,7 +33,7 @@ export default function MatchItem({ match }: MatchItemProps) {
         </span>
       </div>
 
-      {/* Цитаты рядом — flex вместо grid */}
+      {/* Цитаты рядом */}
       <div
         className="flex flex-col md:flex-row items-stretch gap-4"
         style={{ marginTop: '16px' }}
@@ -44,10 +52,9 @@ export default function MatchItem({ match }: MatchItemProps) {
           <div
             className="relative text-main"
             style={{
-              background: 'rgba(124, 92, 252, 0.06)',
+              ...innerGlassStyle,
               borderLeft: '3px solid #7C5CFC',
               padding: '14px 18px 14px 24px',
-              borderRadius: '12px',
               fontSize: '14px',
               fontStyle: 'italic',
             }}
@@ -58,7 +65,7 @@ export default function MatchItem({ match }: MatchItemProps) {
                 top: '4px',
                 left: '8px',
                 fontSize: '36px',
-                color: 'rgba(124, 92, 252, 0.2)',
+                color: 'rgba(124, 92, 252, 0.25)',
                 lineHeight: 1,
               }}
             >
@@ -98,10 +105,9 @@ export default function MatchItem({ match }: MatchItemProps) {
           <div
             className="relative text-main"
             style={{
-              background: 'rgba(16, 185, 129, 0.06)',
+              ...innerGlassStyle,
               borderLeft: '3px solid #10B981',
               padding: '14px 18px 14px 24px',
-              borderRadius: '12px',
               fontSize: '14px',
               fontStyle: 'italic',
             }}
@@ -112,7 +118,7 @@ export default function MatchItem({ match }: MatchItemProps) {
                 top: '4px',
                 left: '8px',
                 fontSize: '36px',
-                color: 'rgba(16, 185, 129, 0.2)',
+                color: 'rgba(16, 185, 129, 0.25)',
                 lineHeight: 1,
               }}
             >
@@ -127,8 +133,7 @@ export default function MatchItem({ match }: MatchItemProps) {
       <div
         className="flex items-center gap-3"
         style={{
-          background: 'rgba(124, 92, 252, 0.08)',
-          borderRadius: '12px',
+          ...innerGlassStyle,
           padding: '14px 18px',
           marginTop: '16px',
         }}

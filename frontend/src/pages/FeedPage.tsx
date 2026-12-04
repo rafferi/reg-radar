@@ -82,6 +82,14 @@ export default function FeedPage() {
     boxShadow: active ? '0 4px 12px rgba(124, 92, 252, 0.35)' : 'none',
   });
 
+  const kpiGlassStyle: React.CSSProperties = {
+    padding: '18px 20px',
+    backgroundColor: 'rgba(255, 255, 255, 0.3)',
+    borderTop: '1px solid rgba(255, 255, 255, 0.7)',
+    backdropFilter: 'blur(24px) saturate(1.3)',
+    WebkitBackdropFilter: 'blur(24px) saturate(1.3)',
+  };
+
   return (
     <>
       <BackgroundBlobs />
@@ -120,13 +128,13 @@ export default function FeedPage() {
           </div>
         </header>
 
-        {/* KPI-панель */}
+        {/* KPI-панель — парящие стеклянные плитки */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
           {kpiCards.map((kpi, i) => (
             <div
               key={kpi.label}
               className="glass-card animate-card-in flex items-center gap-3"
-              style={{ padding: '18px 20px', animationDelay: `${i * 0.06}s` }}
+              style={{ ...kpiGlassStyle, animationDelay: `${i * 0.06}s` }}
             >
               <div
                 className="flex items-center justify-center rounded-full"
