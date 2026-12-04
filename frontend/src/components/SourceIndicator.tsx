@@ -12,39 +12,63 @@ export default function SourceIndicator({ sourceName, status }: SourceIndicatorP
 
   return (
     <div
-      className="glass-card rounded-2xl flex items-center gap-3"
-      style={{ padding: '10px 16px' }}
+      className="inline-flex items-center"
+      style={{
+        gap: '10px',
+        padding: '8px 14px',
+        borderRadius: '14px',
+        background: 'rgba(255, 255, 255, 0.35)',
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
+        border: '1px solid rgba(255, 255, 255, 0.5)',
+        boxShadow: '0 4px 16px rgba(31, 38, 135, 0.08)',
+        width: 'fit-content',
+        maxWidth: '280px',
+      }}
     >
-      {/* Статус-пилюля */}
+      {/* Кружок-индикатор */}
       <span
-        className={`rounded-full px-2 py-1 flex items-center gap-1.5 ${
-          hasError ? 'bg-error/10' : 'bg-success/10'
-        }`}
-      >
-        <span
-          className={`inline-block rounded-full ${hasError ? 'bg-error' : 'bg-success pulse-dot'}`}
-          style={{ width: '8px', height: '8px', flexShrink: 0 }}
-        />
-        <span
-          className={`font-semibold ${hasError ? 'text-error' : 'text-success'}`}
-          style={{ fontSize: '11px', lineHeight: 1 }}
-        >
-          {hasError ? 'ошибка' : 'онлайн'}
-        </span>
-      </span>
+        className={`inline-block rounded-full ${hasError ? 'bg-error' : 'bg-success pulse-dot'}`}
+        style={{ width: '8px', height: '8px', flexShrink: 0 }}
+      />
 
-      {/* Колонка: название источника + детали */}
-      <div className="flex flex-col">
-        <span className="text-main font-semibold" style={{ fontSize: '14px' }}>
+      {/* Колонка с названием и деталями */}
+      <div className="flex flex-col" style={{ minWidth: 0 }}>
+        <span
+          className="text-main font-semibold"
+          style={{
+            fontSize: '13px',
+            lineHeight: 1.3,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
           {sourceName}
         </span>
+
         {hasError ? (
-          <span className="text-secondary flex items-center gap-1" style={{ fontSize: '12px' }}>
-            <AlertTriangle size={14} className="text-warning" style={{ flexShrink: 0 }} />
+          <span
+            className="text-secondary flex items-center"
+            style={{
+              fontSize: '11px',
+              lineHeight: 1.3,
+              gap: '4px',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              maxWidth: '200px',
+            }}
+            title={status.error ?? ''}
+          >
+            <AlertTriangle size={12} className="text-warning" style={{ flexShrink: 0 }} />
             {status.error}
           </span>
         ) : (
-          <span className="text-secondary" style={{ fontSize: '12px' }}>
+          <span
+            className="text-secondary"
+            style={{ fontSize: '11px', lineHeight: 1.3 }}
+          >
             Обход: {formatRelativeTime(status.last_attempt)}
           </span>
         )}

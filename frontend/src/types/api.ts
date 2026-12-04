@@ -37,3 +37,25 @@ export interface SourceStatus {
   last_attempt: string;           // ISO datetime
   error: string | null;           // текст ошибки или null
 }
+
+// Статус версии регламента
+export type RegulationStatus = 'indexing' | 'active' | 'inactive' | 'failed';
+
+// Один пункт регламента
+export interface RegulationClause {
+  clause_id: string;
+  process: string;
+  text: string;
+}
+
+// Версия регламента
+export interface RegulationVersion {
+  name: string;
+  version: string;
+  status: RegulationStatus;
+  is_active: boolean;
+  clause_count: number;
+  created_at: string;
+  error_message: string | null;
+  clauses?: RegulationClause[];
+}

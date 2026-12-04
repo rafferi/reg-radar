@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Radar, AlertTriangle, CheckCircle2, Loader2, FileText } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Radar, AlertTriangle, CheckCircle2, Loader2, FileText, BookOpen } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
 import PublicationCard from '../components/PublicationCard';
 import SourceIndicator from '../components/SourceIndicator';
@@ -96,36 +97,58 @@ export default function FeedPage() {
       <BackgroundBlobs />
 
       <div className="max-w-5xl mx-auto px-6 py-8">
-        {/* Шапка */}
-        <header className="flex flex-col gap-4 sm:flex-row sm:justify-between sm:items-center pb-6 mb-6 border-b border-white/30">
-          {/* Логотип + заголовок */}
-          <div className="flex items-center gap-3">
-            <div
-              className="flex items-center justify-center rounded-2xl"
-              style={{
-                width: '44px',
-                height: '44px',
-                background: 'linear-gradient(135deg, #7C5CFC, #1E1B4B)',
-                flexShrink: 0,
-              }}
-            >
-              <Radar size={24} color="white" />
+        {/* Шапка — одна строка, две колонки */}
+        <header className="pb-4 mb-5 border-b border-white/30">
+          <div className="flex justify-between items-start gap-4">
+            {/* Левая колонка: логотип + заголовок */}
+            <div className="flex items-center gap-3" style={{ flexShrink: 0 }}>
+              <div
+                className="flex items-center justify-center rounded-2xl"
+                style={{
+                  width: '44px',
+                  height: '44px',
+                  background: 'linear-gradient(135deg, #7C5CFC, #1E1B4B)',
+                  flexShrink: 0,
+                }}
+              >
+                <Radar size={24} color="white" />
+              </div>
+              <div className="flex flex-col">
+                <h1
+                  className="text-dark font-bold"
+                  style={{ fontSize: '26px', lineHeight: 1.2, whiteSpace: 'nowrap' }}
+                >
+                  Регуляторный радар
+                </h1>
+                <p className="text-secondary" style={{ fontSize: '12px' }}>
+                  мониторинг нормативных публикаций
+                </p>
+              </div>
             </div>
-            <div className="flex flex-col">
-              <h1 className="text-dark font-bold" style={{ fontSize: '26px', lineHeight: 1.2 }}>
-                Регуляторный радар
-              </h1>
-              <p className="text-secondary" style={{ fontSize: '12px' }}>
-                мониторинг нормативных публикаций
-              </p>
-            </div>
-          </div>
 
-          {/* Индикаторы источников */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
-            {sources.map((src) => (
-              <SourceIndicator key={src.source} sourceName={src.source_name} status={src} />
-            ))}
+            {/* Правая колонка: кнопка «Регламент» + индикаторы источников */}
+            <div className="flex flex-col items-end gap-2">
+              <Link
+                to="/regulations"
+                className="glass-button-secondary inline-flex items-center gap-2"
+                style={{ fontSize: '13px', flexShrink: 0 }}
+              >
+                <BookOpen size={14} />
+                Регламент
+              </Link>
+
+              {sources.length > 0 && (
+                <div className="flex gap-2 flex-wrap justify-end">
+                  {sources.map((src) => (
+                    <SourceIndicator
+                      key={src.source}
+                      sourceName={src.source_name}
+                      status={src}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
