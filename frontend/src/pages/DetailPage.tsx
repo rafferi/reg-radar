@@ -1,9 +1,10 @@
 import { useParams, Link } from 'react-router-dom';
-import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen } from 'lucide-react';
+import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen, Download } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
 import MatchItem from '../components/MatchItem';
 import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
+import { buildReportMarkdown } from '../utils/report';
 
 type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
@@ -38,6 +39,23 @@ export default function DetailPage() {
     : badge.className.includes('info')
     ? 'info'
     : 'neutral';
+
+  const handleDownloadSingle = () => {
+    const markdown = buildReportMarkdown(
+      [publication],
+      publication.published_on,
+      publication.published_on,
+    );
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `reg-radar-${publication.id}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-8">
@@ -125,6 +143,17 @@ export default function DetailPage() {
           </div>
         </div>
       )}
+
+      {/* Кнопка скачивания сводки по одному документу */}
+      <div style={{ marginTop: '16px' }}>
+        <button
+          onClick={handleDownloadSingle}
+          className="glass-button-secondary inline-flex items-center gap-2"
+        >
+          <Download size={16} />
+          Скачать сводку по этому документу
+        </button>
+      </div>
 
       {/* Спец-блок: нужна проверка */}
       {publication.decision === 'needs_review' && (

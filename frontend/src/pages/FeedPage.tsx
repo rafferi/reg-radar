@@ -4,6 +4,7 @@ import { usePublications } from '../hooks/usePublications';
 import PublicationCard from '../components/PublicationCard';
 import SourceIndicator from '../components/SourceIndicator';
 import BackgroundBlobs from '../components/BackgroundBlobs';
+import ReportButton from '../components/ReportButton';
 import type { Publication } from '../types/api';
 
 type SourceFilter = 'all' | 'cbr' | 'pravo';
@@ -128,7 +129,7 @@ export default function FeedPage() {
           </div>
         </header>
 
-        {/* KPI-панель — парящие стеклянные плитки */}
+        {/* KPI-панель */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
           {kpiCards.map((kpi, i) => (
             <div
@@ -156,6 +157,11 @@ export default function FeedPage() {
               </div>
             </div>
           ))}
+        </div>
+
+        {/* Кнопка скачивания сводки за период */}
+        <div className="mb-6">
+          <ReportButton publications={publications} />
         </div>
 
         {/* Фильтры по источнику */}
