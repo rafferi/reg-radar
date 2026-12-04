@@ -6,12 +6,13 @@ import MatchItem from '../components/MatchItem';
 import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
 import { buildReportMarkdown } from '../utils/report';
+import type { Publication } from '../types/api';
 
 type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
-export default function DetailPage() {
+export default function DetailPage({ savedPublications }: { savedPublications?: Publication[] }) {
   const { id } = useParams<{ id: string }>();
-  const { getPublication } = usePublications();
+  const { getPublication } = usePublications(savedPublications);
 
   // Автоскролл вверх при открытии/смене публикации
   useEffect(() => {
@@ -51,6 +52,7 @@ export default function DetailPage() {
       [publication],
       publication.published_on,
       publication.published_on,
+      Boolean(savedPublications),
     );
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -95,7 +97,9 @@ export default function DetailPage() {
         <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>
           {publication.title}
         </h1>
-        <p className="text-main mb-3">Учебный пример</p>
+        <p className="text-main mb-3">
+          {savedPublications ? 'Сохранённая публикация · разбор подготовлен вручную' : 'Учебный пример'}
+        </p>
 
         <div className="flex flex-wrap items-center gap-3" style={{ marginBottom: '16px' }}>
           <span className="text-secondary" style={{ fontSize: '14px' }}>
@@ -125,7 +129,7 @@ export default function DetailPage() {
           className="glass-button-primary inline-flex items-center gap-2"
         >
           <ExternalLink size={16} />
-          Открыть учебную ссылку
+          {savedPublications ? 'Открыть оригинал на сайте Банка России' : 'Открыть учебную ссылку'}
         </a>
       </div>
 

@@ -5,6 +5,7 @@ import { buildReportMarkdown } from '../utils/report';
 
 interface ReportButtonProps {
   publications: Publication[];
+  savedScenario: boolean;
 }
 
 const toISODate = (d: Date): string => {
@@ -26,23 +27,25 @@ const firstDayOfMonth = (): string => {
   return toISODate(first);
 };
 
-export default function ReportButton({ publications }: ReportButtonProps) {
+export default function ReportButton({ publications, savedScenario }: ReportButtonProps) {
   const todayDate = new Date();
   const firstDay = new Date(todayDate.getFullYear(), todayDate.getMonth(), 1);
 
-  const [fromDate, setFromDate] = useState<string>(toISODate(firstDay));
-  const [toDate, setToDate] = useState<string>(toISODate(todayDate));
+  const allDates = publications.map((publication) => publication.published_on).sort();
+  const todayISO = toISODate(todayDate);
+  const earliest = allDates[0] ?? todayISO;
+  const latest = allDates.at(-1) ?? todayISO;
+  const [fromDate, setFromDate] = useState(savedScenario ? earliest : toISODate(firstDay));
+  const [toDate, setToDate] = useState(savedScenario ? latest : todayISO);
   const [downloaded, setDownloaded] = useState<boolean>(false);
 
-  const todayISO = toISODate(todayDate);
-  const allDates = publications.map((publication) => publication.published_on).sort();
   const validRange = Boolean(fromDate && toDate && fromDate <= toDate);
 
   const presets = [
     { label: 'Последняя неделя', from: daysAgo(6), to: todayISO },
     { label: 'Этот месяц', from: firstDayOfMonth(), to: todayISO },
     { label: 'Квартал', from: daysAgo(90), to: todayISO },
-    { label: 'Всё время', from: allDates[0] ?? todayISO, to: allDates.at(-1) ?? todayISO },
+    { label: 'Всё время', from: earliest, to: latest },
   ];
 
   const activePreset = presets.find(
@@ -51,7 +54,7 @@ export default function ReportButton({ publications }: ReportButtonProps) {
 
   const handleDownload = () => {
     if (!validRange) return;
-    const markdown = buildReportMarkdown(publications, fromDate, toDate);
+    const markdown = buildReportMarkdown(publications, fromDate, toDate, savedScenario);
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

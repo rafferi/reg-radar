@@ -20,7 +20,11 @@ export function buildReportMarkdown(
   publications: Publication[],
   fromDate: string,
   toDate: string,
+  savedScenario = false,
 ): string {
+  const provenance = savedScenario
+    ? 'Сохранённые публикации Банка России. Разбор для демонстрации подготовлен вручную.'
+    : 'Учебные данные.';
   const filtered = publications.filter(
     (p) => p.published_on >= fromDate && p.published_on <= toDate,
   );
@@ -28,7 +32,7 @@ export function buildReportMarkdown(
   if (filtered.length === 0) {
     return `# Сводка регуляторного радара
 
-Учебные данные.
+${provenance}
 
 Нет публикаций за выбранный период (${formatDate(fromDate)} — ${formatDate(toDate)}).`;
   }
@@ -40,7 +44,7 @@ export function buildReportMarkdown(
   const lines: string[] = [];
   lines.push('# Сводка регуляторного радара');
   lines.push('');
-  lines.push('Учебные данные.');
+  lines.push(provenance);
   lines.push('');
   lines.push(`## Период: ${formatDate(fromDate)} — ${formatDate(toDate)}`);
   lines.push('');

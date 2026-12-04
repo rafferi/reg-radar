@@ -34,9 +34,9 @@ function parseDemoClauses(markdown: string): RegulationClause[] {
   });
 }
 
-export function useRegulations() {
+export function useRegulations(initialVersions?: RegulationVersion[]) {
   const [versions, setVersions] = useState<RegulationVersion[]>(() =>
-    mockRegulationVersions.map((version) => ({
+    initialVersions ?? mockRegulationVersions.map((version) => ({
       ...version,
       clauses: mockClauses[version.version],
     })),

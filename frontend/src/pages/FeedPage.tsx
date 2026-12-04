@@ -11,8 +11,8 @@ import type { Publication } from '../types/api';
 type SourceFilter = 'all' | 'cbr' | 'pravo';
 type StatusFilter = 'all' | 'attention' | 'checked';
 
-export default function FeedPage() {
-  const { publications, sources } = usePublications();
+export default function FeedPage({ savedPublications }: { savedPublications?: Publication[] }) {
+  const { publications, sources } = usePublications(savedPublications);
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
@@ -121,7 +121,9 @@ export default function FeedPage() {
                   Регуляторный радар
                 </h1>
                 <p className="text-secondary" style={{ fontSize: '12px' }}>
-                  Учебные публикации и статусы источников
+                  {savedPublications
+                    ? 'Сохранённые публикации Банка России · разбор подготовлен вручную'
+                    : 'Учебные публикации и статусы источников'}
                 </p>
               </div>
             </div>
@@ -187,7 +189,7 @@ export default function FeedPage() {
 
         {/* Кнопка скачивания сводки за период */}
         <div className="mb-6">
-          <ReportButton publications={publications} />
+          <ReportButton publications={publications} savedScenario={Boolean(savedPublications)} />
         </div>
 
         {/* Фильтры по источнику */}
