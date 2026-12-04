@@ -165,8 +165,27 @@ export default function RegulationsPage() {
                   ) : (
                     <button
                       onClick={() => activateVersion(v.version)}
-                      className="glass-button-secondary"
-                      style={{ marginTop: '12px', fontSize: '13px' }}
+                      style={{
+                        marginTop: '12px',
+                        fontSize: '13px',
+                        padding: '8px 16px',
+                        border: '1px solid rgba(255, 255, 255, 0.5)',
+                        background: 'rgba(255, 255, 255, 0.3)',
+                        backdropFilter: 'blur(16px)',
+                        WebkitBackdropFilter: 'blur(16px)',
+                        borderRadius: '12px',
+                        color: '#1E1B4B',
+                        cursor: 'pointer',
+                        transition: 'all 0.2s ease',
+                      }}
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = 'rgba(255, 255, 255, 0.5)';
+                        e.currentTarget.style.transform = 'translateY(-1px)';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = 'rgba(255, 255, 255, 0.3)';
+                        e.currentTarget.style.transform = 'translateY(0)';
+                      }}
                     >
                       Сделать активной
                     </button>

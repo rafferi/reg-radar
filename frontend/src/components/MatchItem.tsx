@@ -50,27 +50,15 @@ export default function MatchItem({ match }: MatchItemProps) {
             </span>
           </div>
           <div
-            className="relative text-main"
+            className="text-main"
             style={{
               ...innerGlassStyle,
               borderLeft: '3px solid #7C5CFC',
-              padding: '14px 18px 14px 24px',
+              padding: '14px 18px',
               fontSize: '14px',
               fontStyle: 'italic',
             }}
           >
-            <span
-              style={{
-                position: 'absolute',
-                top: '4px',
-                left: '8px',
-                fontSize: '36px',
-                color: 'rgba(124, 92, 252, 0.25)',
-                lineHeight: 1,
-              }}
-            >
-              «
-            </span>
             {match.publication_quote}
           </div>
         </div>
@@ -103,27 +91,15 @@ export default function MatchItem({ match }: MatchItemProps) {
             </span>
           </div>
           <div
-            className="relative text-main"
+            className="text-main"
             style={{
               ...innerGlassStyle,
               borderLeft: '3px solid #10B981',
-              padding: '14px 18px 14px 24px',
+              padding: '14px 18px',
               fontSize: '14px',
               fontStyle: 'italic',
             }}
           >
-            <span
-              style={{
-                position: 'absolute',
-                top: '4px',
-                left: '8px',
-                fontSize: '36px',
-                color: 'rgba(16, 185, 129, 0.25)',
-                lineHeight: 1,
-              }}
-            >
-              «
-            </span>
             {match.clause_quote}
           </div>
         </div>

@@ -127,7 +127,10 @@ export default function FeedPage() {
             </div>
 
             {/* Правая колонка: кнопка «Регламент» + индикаторы источников */}
-            <div className="flex flex-col items-end gap-2">
+            <div
+              className="flex flex-col items-end gap-2"
+              style={{ alignItems: 'flex-end' }}
+            >
               <Link
                 to="/regulations"
                 className="glass-button-secondary inline-flex items-center gap-2"
@@ -138,7 +141,10 @@ export default function FeedPage() {
               </Link>
 
               {sources.length > 0 && (
-                <div className="flex gap-2 flex-wrap justify-end">
+                <div
+                  className="flex gap-2 flex-wrap justify-end"
+                  style={{ maxWidth: '100%' }}
+                >
                   {sources.map((src) => (
                     <SourceIndicator
                       key={src.source}

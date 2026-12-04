@@ -124,6 +124,25 @@
     background: rgba(124, 92, 252, 0.12);
     color: #7C5CFC;
   }
+
+  /* Стилизованный input для дат */
+  .glass-input {
+    flex: 1;
+    padding: 8px 12px;
+    font-size: 13px;
+    color: #1E293B;
+    background: rgba(255, 255, 255, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.5);
+    border-radius: 10px;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    outline: none;
+    transition: border 0.15s ease, box-shadow 0.15s ease;
+  }
+  .glass-input:focus {
+    border: 1px solid #7C5CFC;
+    box-shadow: 0 0 0 3px rgba(124, 92, 252, 0.15);
+  }
 }
 
 /* Анимация появления карточки */
@@ -170,4 +189,13 @@
   100% {
     transform: translate(-20px, 20px) scale(0.95);
   }
+}
+
+/* Иконка календаря у input type="date" */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  opacity: 0.5;
+  cursor: pointer;
+}
+input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 0.8;
 }

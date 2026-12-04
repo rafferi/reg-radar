@@ -145,15 +145,37 @@ export default function DetailPage() {
       )}
 
       {/* Кнопка скачивания сводки по одному документу */}
-      <div style={{ marginTop: '16px' }}>
-        <button
-          onClick={handleDownloadSingle}
-          className="glass-button-secondary inline-flex items-center gap-2"
-        >
-          <Download size={16} />
-          Скачать сводку по этому документу
-        </button>
-      </div>
+      <button
+        onClick={handleDownloadSingle}
+        style={{
+          marginTop: '16px',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '8px',
+          border: '1px solid rgba(255, 255, 255, 0.5)',
+          background: 'rgba(255, 255, 255, 0.3)',
+          backdropFilter: 'blur(16px)',
+          WebkitBackdropFilter: 'blur(16px)',
+          borderRadius: '12px',
+          padding: '10px 18px',
+          fontSize: '14px',
+          fontWeight: 500,
+          color: '#1E1B4B',
+          cursor: 'pointer',
+          transition: 'all 0.2s ease',
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.5)';
+          e.currentTarget.style.transform = 'translateY(-1px)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.background = 'rgba(255, 255, 255, 0.3)';
+          e.currentTarget.style.transform = 'translateY(0)';
+        }}
+      >
+        <Download size={16} />
+        Скачать сводку по этому документу
+      </button>
 
       {/* Спец-блок: нужна проверка */}
       {publication.decision === 'needs_review' && (
