@@ -7,7 +7,8 @@
             ▼
           classify (GigaChat)
             ├──(сбой/тайм-аут/битый JSON)──► finalize (failed / None)
-            ├──(irrelevant + высокая уверенность)──► finalize (completed / irrelevant)
+            ├──(irrelevant по обрезанному тексту)──► finalize (completed / needs_review)
+            ├──(irrelevant по полному тексту + высокая уверенность)──► finalize (completed / irrelevant)
             └──(relevant / needs_review / низкая уверенность)──►
                   ▼
                 retrieve_clauses (Chroma из Issue #2, фиксация точной версии регламента)
@@ -257,6 +258,16 @@ class AnalysisService:
                 "error_message": str(exc),
             }
 
+        if draft.decision == "irrelevant" and len(publication.text) > self._max_publication_chars:
+            return {
+                "processing_status": "completed",
+                "decision": "needs_review",
+                "topic": draft.topic,
+                "summary": "Требуется ручная проверка полного текста публикации.",
+                "reason": "Классификатор получил только начало публикации из-за лимита длины.",
+                "model_used": self._llm.model_name,
+            }
+
         # High-recall правило: если модель сказала irrelevant с низкой уверенностью,
         # не отбрасываем публикацию молча — прогоняем через RAG и помечаем как needs_review.
         if draft.decision == "irrelevant" and draft.confidence < self._irrelevant_threshold:
@@ -414,6 +425,7 @@ class AnalysisService:
             publication=publication,
             regulation_version=snapshot,
             preliminary_decision=preliminary_decision,
+            candidate_clause_ids={hit.clause_id for hit in state.get("candidates", ())},
         )
 
         reason = outcome.reason

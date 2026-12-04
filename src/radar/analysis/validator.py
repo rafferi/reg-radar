@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 import re
 
@@ -96,8 +97,9 @@ def validate_mapping(
     publication: PublicationInput,
     regulation_version: RegulationVersion,
     preliminary_decision: AnalysisDecision = "relevant",
+    candidate_clause_ids: Collection[str] | None = None,
 ) -> ValidationOutcome:
-    """Проверить `MappingDraft` по сохранённому тексту публикации и точной версии регламента."""
+    """Сверить черновик с публикацией, версией регламента и переданными кандидатами поиска."""
     verified: list[ClauseMatch] = []
     rejected: list[RejectedMatch] = []
     seen_verified_keys: set[tuple[str, str, str]] = set()
@@ -112,6 +114,15 @@ def validate_mapping(
                         f"Пункт '{candidate.clause_id}' отсутствует в версии регламента "
                         f"'{regulation_version.version}'."
                     ),
+                )
+            )
+            continue
+
+        if candidate_clause_ids is not None and clause.clause_id not in candidate_clause_ids:
+            rejected.append(
+                RejectedMatch(
+                    clause_id=candidate.clause_id,
+                    reason=f"Пункт '{candidate.clause_id}' не был передан модели среди кандидатов поиска.",
                 )
             )
             continue
@@ -178,11 +189,12 @@ def validate_mapping(
             "отправлено на ручную проверку."
         )
 
-    # Если классификатор уже сомневался (needs_review), не скрываем документ как irrelevant.
-    if decision == "irrelevant" and preliminary_decision == "needs_review":
+    # Ограниченный набор кандидатов не отменяет первичную оценку релевантности.
+    if decision == "irrelevant" and preliminary_decision != "irrelevant":
         decision = "needs_review"
         reasons.append(
-            "Классификатор отметил публикацию как спорную — сохранена ручная проверка."
+            "Первичная классификация указала на возможную связь с профилем компании. "
+            "Требуется ручная проверка."
         )
 
     # Любой отклонённый пункт/цитата переводит результат в needs_review.

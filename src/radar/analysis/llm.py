@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import threading
 from typing import Any, Protocol, TypeVar
 
@@ -22,7 +21,6 @@ from radar.analysis.schemas import ClassificationDraft, MappingDraft
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-2"
 
-_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
 _TModel = TypeVar("_TModel", bound=BaseModel)
 
 
@@ -190,21 +188,7 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
             f"Ожидался JSON-объект (dict), получен тип {type(parsed).__name__}."
         )
 
-    # 2. Пробуем вытащить JSON из Markdown-блока ```json ... ```.
-    fenced_matches = _FENCED_JSON_RE.findall(cleaned)
-    if len(fenced_matches) > 1:
-        raise LLMResponseFormatError("В ответе модели найдено несколько JSON-блоков.")
-    if len(fenced_matches) == 1:
-        try:
-            fenced_parsed = json.loads(fenced_matches[0])
-        except json.JSONDecodeError:
-            fenced_parsed = None
-        if fenced_parsed is not None:
-            if isinstance(fenced_parsed, dict):
-                return fenced_parsed
-            raise LLMResponseFormatError("Внутри блока ```json ожидался JSON-объект (dict).")
-
-    # 3. Резервный разбор первого сбалансированного `{...}` через JSONDecoder.raw_decode.
+    # 2. Разбираем первый объект, включая ответы с текстовым обрамлением или Markdown-блоком.
     decoder = json.JSONDecoder()
     first_brace = cleaned.find("{")
     if first_brace == -1:

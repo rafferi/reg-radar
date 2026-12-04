@@ -274,6 +274,8 @@ def test_extract_json_object_valid_and_invalid_cases() -> None:
         "[1, 2, 3]",
         "```json\n{broken json}\n```",
         '{"a": 1} {"b": 2}',
+        '```json\n{"decision": "irrelevant"}\n```\n{"decision": "relevant"}',
+        '{"decision": "relevant"}\n```json\n{"decision": "irrelevant"}\n```',
     ):
         with pytest.raises(LLMResponseFormatError):
             extract_json_object(malformed)
@@ -545,6 +547,86 @@ def test_graph_low_confidence_irrelevant_is_escalated_for_high_recall() -> None:
     assert res.processing_status == "completed"
     assert res.decision == "needs_review"
     assert res.reason is not None and "ручная проверка" in res.reason.lower()
+
+
+def test_graph_routes_truncated_publication_to_review_if_classifier_says_irrelevant() -> None:
+    llm = StubAnalysisLLM(
+        classify_result=ClassificationDraft(
+            decision="irrelevant",
+            topic="Отчётность",
+            confidence=0.99,
+            reason="По началу публикации изменений не видно.",
+        ),
+    )
+    service = AnalysisService(
+        regulation_store=RegulationStore.in_memory(embedder=LocalHashEmbedder()),
+        llm=llm,
+        max_publication_chars=40,
+    )
+
+    result = service.analyze(SYNTHETIC_RELEVANT_PUB, profile=SYNTHETIC_PROFILE)
+
+    assert result.processing_status == "completed"
+    assert result.decision == "needs_review"
+    assert result.reason is not None and "лимита длины" in result.reason
+    assert llm.classify_calls == 1 and llm.map_calls == 0
+
+
+def test_graph_routes_conflicting_classification_and_mapping_to_review() -> None:
+    llm = StubAnalysisLLM(
+        classify_result=ClassificationDraft(
+            decision="relevant",
+            topic="Отчётность",
+            confidence=0.95,
+            reason="Публикация меняет перечень полей отчёта.",
+        ),
+        map_result=MappingDraft(decision="irrelevant", summary="Среди кандидатов совпадений нет."),
+    )
+    service = AnalysisService(regulation_store=_make_store_with_v1(), llm=llm)
+
+    result = service.analyze(SYNTHETIC_RELEVANT_PUB, profile=SYNTHETIC_PROFILE)
+
+    assert result.processing_status == "completed"
+    assert result.decision == "needs_review"
+    assert result.matches == ()
+    assert result.reason is not None and "ручная проверка" in result.reason.lower()
+
+
+def test_graph_rejects_existing_clause_that_was_not_retrieved(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = _make_store_with_v1()
+    hits = store.search("Сбор первичных данных", top_k=2, version="training-v1")
+    other_hit = next(hit for hit in hits if hit.clause_id == "4.1")
+    monkeypatch.setattr(store, "search", lambda *args, **kwargs: [other_hit])
+    llm = StubAnalysisLLM(
+        classify_result=ClassificationDraft(
+            decision="relevant",
+            topic="Отчётность",
+            confidence=0.95,
+            reason="Публикация меняет перечень полей отчёта.",
+        ),
+        map_result=MappingDraft(
+            decision="relevant",
+            summary="В форме появилось поле «Вид операции».",
+            matches=(
+                ClauseMatch(
+                    clause_id="4.2",
+                    process="Подготовка ежемесячного отчёта",
+                    publication_quote="В форму добавляется поле «Вид операции».",
+                    clause_quote="Бухгалтер готовит выгрузку по утверждённому перечню полей.",
+                    action="Сверить перечень полей выгрузки с новой формой.",
+                ),
+            ),
+        ),
+    )
+    service = AnalysisService(regulation_store=store, llm=llm)
+
+    result = service.analyze(SYNTHETIC_RELEVANT_PUB, profile=SYNTHETIC_PROFILE)
+
+    assert result.processing_status == "completed"
+    assert result.decision == "needs_review"
+    assert result.matches == ()
+    assert [match.clause_id for match in result.rejected_matches] == ["4.2"]
+    assert "среди кандидатов поиска" in result.rejected_matches[0].reason
 
 
 def test_graph_hallucinated_clause_id_downgrades_to_needs_review() -> None:

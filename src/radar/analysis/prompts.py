@@ -1,6 +1,6 @@
 """Загрузка версионированных промптов и безопасное оборачивание недоверенных текстов (Issue #5).
 
-Зачем выносить промпты в папку `prompts/<prompt_version>/`:
+Зачем выносить промпты в папку `prompt_templates/<prompt_version>/`:
 1. Каждая карточка анализа и таблица метрик фиксируют точный `prompt_version` (например, `analysis-v1`).
 2. Аналитик, техлид и ментор могут читать и ревьюить тексты промптов отдельно от Python-кода.
 3. Все внешние тексты публикаций оборачиваются в явные XML-теги с экранированием закрывающих
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib.resources import files
 from pathlib import Path
 import re
 
@@ -32,19 +33,12 @@ class PromptBundle:
     map_system: str
 
 
-def default_prompts_dir() -> Path:
-    """Найти корневую директорию `prompts/` рядом с репозиторием."""
-    # src/radar/analysis/prompts.py -> корень репозитория на 3 уровня выше `src/`.
-    repo_root = Path(__file__).resolve().parents[3]
-    return repo_root / "prompts"
-
-
 def load_prompt_bundle(
     prompt_version: str = DEFAULT_PROMPT_VERSION,
     *,
     prompts_dir: str | Path | None = None,
 ) -> PromptBundle:
-    """Загрузить версионированные системные промпты из `prompts/<prompt_version>/`."""
+    """Загрузить версионированные промпты из пакета или указанного каталога."""
     clean_version = prompt_version.strip()
     if (
         not clean_version
@@ -57,7 +51,7 @@ def load_prompt_bundle(
             "Допустимы только латинские буквы, цифры, '.', '_' и '-'."
         )
 
-    base_dir = Path(prompts_dir) if prompts_dir is not None else default_prompts_dir()
+    base_dir = Path(prompts_dir) if prompts_dir is not None else files("radar.analysis") / "prompt_templates"
     version_dir = base_dir / clean_version
     classify_path = version_dir / "classify_system.txt"
     map_path = version_dir / "map_system.txt"
