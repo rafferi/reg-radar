@@ -1,116 +1,161 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+@layer base {
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: linear-gradient(135deg, #C7D2FE 0%, #E0E7FF 100%);
+    background-attachment: fixed;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    color: #1E293B;
+  }
 }
 
-body {
-  min-height: 100vh;
-  background: linear-gradient(135deg, #C7D2FE 0%, #E0E7FF 100%);
-  font-family: 'Inter', system-ui, sans-serif;
-  color: #1E293B;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-/* Стилизованный scrollbar */
-::-webkit-scrollbar {
-  width: 8px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #94A3B8;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #64748B;
-}
-
-/* Glassmorphism компоненты */
 @layer components {
+  /* Стеклянная карточка */
   .glass-card {
     background: rgba(255, 255, 255, 0.55);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.3);
-    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.1);
     border-radius: 20px;
-    padding: 24px;
+    padding: 20px;
+    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.08);
+    transition: transform 0.25s ease, box-shadow 0.25s ease, background 0.25s ease;
   }
 
+  /* Усиленный ховер для карточек */
+  .glass-card-hover:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 16px 40px rgba(31, 38, 135, 0.18);
+    background: rgba(255, 255, 255, 0.7);
+  }
+
+  /* Кнопки */
   .glass-button-primary {
-    background: #1E1B4B;
-    color: white;
-    padding: 12px 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: #7C5CFC;
+    color: #ffffff;
+    padding: 10px 20px;
     border-radius: 12px;
-    font-weight: 600;
+    font-weight: 500;
+    font-size: 14px;
     border: none;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background 0.2s ease, transform 0.15s ease;
   }
-
   .glass-button-primary:hover {
-    background: #312E81;
+    background: #6A4CE0;
     transform: translateY(-1px);
   }
 
   .glass-button-secondary {
-    background: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.5);
-    color: #1E1B4B;
-    padding: 12px 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.55);
+    color: #1E293B;
+    padding: 10px 20px;
     border-radius: 12px;
     font-weight: 500;
+    font-size: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.3);
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background 0.2s ease;
   }
-
   .glass-button-secondary:hover {
-    background: rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.75);
   }
 
+  /* Бейджи */
   .badge {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
     padding: 4px 12px;
-    border-radius: 999px;
+    border-radius: 9999px;
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
+    white-space: nowrap;
   }
-
+  .badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: currentColor;
+    opacity: 0.9;
+    flex-shrink: 0;
+  }
   .badge-success {
-    background: rgba(16, 185, 129, 0.15);
+    background: rgba(16, 185, 129, 0.12);
     color: #059669;
   }
-
   .badge-warning {
-    background: rgba(245, 158, 11, 0.15);
+    background: rgba(245, 158, 11, 0.12);
     color: #D97706;
   }
-
   .badge-error {
-    background: rgba(239, 68, 68, 0.15);
+    background: rgba(239, 68, 68, 0.12);
     color: #DC2626;
   }
-
   .badge-neutral {
     background: rgba(148, 163, 184, 0.15);
-    color: #475569;
+    color: #64748B;
   }
-
   .badge-info {
-    background: rgba(124, 92, 252, 0.15);
-    color: #6D28D9;
+    background: rgba(124, 92, 252, 0.12);
+    color: #7C5CFC;
+  }
+}
+
+/* Анимация появления карточки */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-card-in {
+  animation: fadeSlideUp 0.45s ease both;
+}
+.animate-card-in-delay-1 { animation-delay: 0.08s; }
+.animate-card-in-delay-2 { animation-delay: 0.16s; }
+.animate-card-in-delay-3 { animation-delay: 0.24s; }
+.animate-card-in-delay-4 { animation-delay: 0.32s; }
+.animate-card-in-delay-5 { animation-delay: 0.4s; }
+
+/* Пульсация зелёной точки */
+@keyframes pulseDot {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+  }
+}
+.pulse-dot {
+  animation: pulseDot 2s infinite;
+}
+
+/* Плавание фоновых блобов */
+@keyframes floatBlob {
+  0% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(40px, -30px) scale(1.1);
+  }
+  100% {
+    transform: translate(-20px, 20px) scale(0.95);
   }
 }
