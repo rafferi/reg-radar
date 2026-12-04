@@ -46,13 +46,26 @@ class IngestService:
         title: str | None = None,
         published_on: date | None = None,
     ) -> tuple[IngestItemResult, PublicationRecord]:
-        """Загрузить одну публикацию по URL через адаптер и записать её редакцию в БД."""
-        fetched = self._adapter.fetch_publication(
-            url,
-            external_id=external_id,
-            title=title,
-            published_on=published_on,
-        )
+        """Загрузить одну публикацию по URL через адаптер и записать её редакцию в БД.
+
+        При сетевом или HTTP-сбое фиксирует ошибку попытки в таблице `ingest_attempts`
+        отдельно от истории редакций и пробрасывает `SourceFetchError`.
+        """
+        try:
+            fetched = self._adapter.fetch_publication(
+                url,
+                external_id=external_id,
+                title=title,
+                published_on=published_on,
+            )
+        except SourceFetchError as exc:
+            self._repository.record_failed_attempt(
+                source=self._adapter.source_code,
+                canonical_url=url,
+                external_id=external_id,
+                error_message=str(exc),
+            )
+            raise
         return self.ingest_fetched(fetched)
 
     def run_section(
@@ -84,7 +97,26 @@ class IngestService:
                     title=link.title,
                     published_on=link.published_on,
                 )
-            except (SourceFetchError, ValueError, RuntimeError) as exc:
+            except SourceFetchError as exc:
+                # Ошибка попытки уже зафиксирована в ingest_url
+                error_count += 1
+                results.append(
+                    IngestItemResult(
+                        source=self._adapter.source_code,
+                        external_id=link.external_id,
+                        canonical_url=link.url,
+                        outcome="error",
+                        error=str(exc),
+                    )
+                )
+                continue
+            except (ValueError, RuntimeError) as exc:
+                self._repository.record_failed_attempt(
+                    source=self._adapter.source_code,
+                    canonical_url=link.url,
+                    external_id=link.external_id,
+                    error_message=str(exc),
+                )
                 error_count += 1
                 results.append(
                     IngestItemResult(

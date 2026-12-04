@@ -119,6 +119,19 @@ class PublicationRecord(BaseModel):
         return self.revisions[-1] if self.revisions else None
 
 
+class IngestAttemptRecord(BaseModel):
+    """Запись о неудачной попытке загрузки публикации или вложения (хранится отдельно от редакций)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: int = Field(..., description="Внутренний ID записи об ошибке в БД")
+    source: str = Field(..., min_length=1)
+    external_id: str | None = Field(default=None)
+    canonical_url: str = Field(..., min_length=1)
+    error_message: str = Field(..., min_length=1)
+    attempted_at: datetime
+
+
 class IngestItemResult(BaseModel):
     """Результат обработки одной публикации при сохранении."""
 

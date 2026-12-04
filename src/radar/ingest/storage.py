@@ -40,6 +40,7 @@ from sqlalchemy.orm import (
 from radar.ingest.parser import canonicalize_url, sanitize_filename
 from radar.ingest.schemas import (
     FetchedPublication,
+    IngestAttemptRecord,
     IngestItemResult,
     IngestOutcome,
     PublicationRecord,
@@ -112,6 +113,23 @@ class RevisionORM(Base):
     extraction_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     publication: Mapped[PublicationORM] = relationship(back_populates="revisions")
+
+
+class IngestAttemptORM(Base):
+    """Таблица неудачных попыток загрузки (сетевые ошибки, HTTP 5xx на документе или вложении).
+
+    Хранится отдельно от `publication_revisions`, чтобы временные сбои источника не создавали
+    ложных редакций документа.
+    """
+
+    __tablename__ = "ingest_attempts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    source: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    canonical_url: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
+    error_message: Mapped[str] = mapped_column(Text, nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class FileArtifactStore:
@@ -198,6 +216,17 @@ def _to_revision_record(orm: RevisionORM) -> RevisionRecord:
         attachment_paths=tuple(str(p) for p in raw_paths),
         extraction_status=status,
         extraction_error=orm.extraction_error,
+    )
+
+
+def _to_attempt_record(orm: IngestAttemptORM) -> IngestAttemptRecord:
+    return IngestAttemptRecord(
+        id=orm.id,
+        source=orm.source,
+        external_id=orm.external_id,
+        canonical_url=orm.canonical_url,
+        error_message=orm.error_message,
+        attempted_at=_ensure_utc(orm.attempted_at),
     )
 
 
@@ -455,4 +484,65 @@ class PublicationRepository:
             stmt = select(func.count(RevisionORM.id))
             if publication_id is not None:
                 stmt = stmt.where(RevisionORM.publication_id == publication_id)
+            return int(session.scalar(stmt) or 0)
+
+    def record_failed_attempt(
+        self,
+        *,
+        source: str,
+        canonical_url: str,
+        error_message: str,
+        external_id: str | None = None,
+        attempted_at: datetime | None = None,
+    ) -> IngestAttemptRecord:
+        """Сохранить ошибку попытки загрузки отдельно от истории редакций."""
+        norm_url = canonicalize_url(canonical_url)
+        ts = _ensure_utc(attempted_at or datetime.now(UTC))
+        with self._session_factory() as session:
+            orm = IngestAttemptORM(
+                source=source,
+                external_id=external_id,
+                canonical_url=norm_url,
+                error_message=error_message,
+                attempted_at=ts,
+            )
+            session.add(orm)
+            session.commit()
+            session.refresh(orm)
+            return _to_attempt_record(orm)
+
+    def list_failed_attempts(
+        self,
+        *,
+        source: str | None = None,
+        external_id: str | None = None,
+        canonical_url: str | None = None,
+    ) -> list[IngestAttemptRecord]:
+        """Вернуть список зафиксированных ошибок попыток загрузки."""
+        with self._session_factory() as session:
+            stmt = select(IngestAttemptORM).order_by(IngestAttemptORM.id.asc())
+            if source is not None:
+                stmt = stmt.where(IngestAttemptORM.source == source)
+            if external_id is not None:
+                stmt = stmt.where(IngestAttemptORM.external_id == external_id)
+            if canonical_url is not None:
+                stmt = stmt.where(IngestAttemptORM.canonical_url == canonicalize_url(canonical_url))
+            return [_to_attempt_record(item) for item in session.scalars(stmt).all()]
+
+    def count_failed_attempts(
+        self,
+        *,
+        source: str | None = None,
+        external_id: str | None = None,
+        canonical_url: str | None = None,
+    ) -> int:
+        """Вернуть количество сохранённых ошибок попыток загрузки."""
+        with self._session_factory() as session:
+            stmt = select(func.count(IngestAttemptORM.id))
+            if source is not None:
+                stmt = stmt.where(IngestAttemptORM.source == source)
+            if external_id is not None:
+                stmt = stmt.where(IngestAttemptORM.external_id == external_id)
+            if canonical_url is not None:
+                stmt = stmt.where(IngestAttemptORM.canonical_url == canonicalize_url(canonical_url))
             return int(session.scalar(stmt) or 0)

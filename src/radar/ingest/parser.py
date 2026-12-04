@@ -36,6 +36,17 @@ _DATE_RU_TEXT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Метки даты официального опубликования (имеют приоритет над датой акта и датой регистрации)
+_OFFICIAL_PUB_DATE_LABEL_RE = re.compile(
+    r"(?:"
+    r"официальн(?:о|ое)\s+опубликован(?:о|ие)"
+    r"|дата\s+(?:официального\s+)?опубликовани[яе]"
+    r"|дата\s+публикации"
+    r"|опубликовано"
+    r")\s*[:—–-]?\s*([^\n;]{1,40})",
+    re.IGNORECASE,
+)
+
 # Параметры отслеживания, не влияющие на идентичность документа
 _TRACKING_QUERY_PARAMS = frozenset({
     "utm_source",
@@ -143,6 +154,24 @@ def parse_publication_date(raw: str | None) -> date | None:
         return parsed_dt.date()
     except (TypeError, ValueError):
         return None
+
+
+def extract_official_publication_date(raw: str | None) -> date | None:
+    """Извлечь дату именно из поля «Официально опубликовано» / «Дата опубликования» / «Дата публикации».
+
+    Игнорирует более ранние даты в тексте (дату принятия акта, дату регистрации в Минюсте и т.п.).
+    """
+    if not raw:
+        return None
+    normalized = normalize_text(raw)
+    if not normalized:
+        return None
+
+    for match in _OFFICIAL_PUB_DATE_LABEL_RE.finditer(normalized):
+        parsed = parse_publication_date(match.group(1))
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def extract_title_from_html(html: str) -> str | None:

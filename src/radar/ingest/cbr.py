@@ -18,6 +18,7 @@ from radar.ingest.parser import (
     PdfExtractionError,
     canonicalize_url,
     compute_content_hash,
+    extract_official_publication_date,
     extract_text_from_html,
     extract_text_from_pdf,
     extract_title_from_html,
@@ -109,6 +110,91 @@ def _guess_filename(url: str, *, default_ext: str = ".pdf") -> str:
     return sanitize_filename(name, default=f"document{default_ext}")
 
 
+_PUB_DATE_HEADER_RE = re.compile(
+    r"(официальн(?:о|ое)\s+опубликован(?:о|ие)|дата\s+(?:официального\s+)?опубликовани[яе]|дата\s+публикации|опубликовано)",
+    re.IGNORECASE,
+)
+
+
+def _find_item_container(anchor: object, *, base_url: str, anchor_url: str) -> object | None:
+    """Найти ближайший контейнер карточки публикации, не захватывающий соседние документы."""
+    best: object | None = None
+    current = getattr(anchor, "parent", None)
+    depth = 0
+    while current is not None and depth < 5:
+        tag_name = getattr(current, "name", None)
+        if tag_name in {"tr", "li", "article", "div"}:
+            doc_urls = {
+                canonicalize_url(str(link["href"]).strip(), base_url=base_url)
+                for link in current.find_all("a", href=True)
+                if _looks_like_cbr_document_link(str(link["href"]).strip())
+            }
+            if doc_urls <= {anchor_url}:
+                best = current
+                if tag_name in {"tr", "li", "article"}:
+                    break
+            else:
+                break
+        current = getattr(current, "parent", None)
+        depth += 1
+    return best
+
+
+def _extract_table_publication_date(row: object) -> date | None:
+    """Если ссылка находится в таблице с заголовками <th>, извлечь дату из столбца «Официально опубликовано»."""
+    if getattr(row, "name", None) != "tr":
+        return None
+    table = row.find_parent("table")
+    if table is None:
+        return None
+
+    header_row = None
+    thead = table.find("thead")
+    if thead is not None:
+        header_row = thead.find("tr")
+    if header_row is None:
+        first_row = table.find("tr")
+        if first_row is not None and first_row.find("th") is not None:
+            header_row = first_row
+    if header_row is None:
+        return None
+
+    headers = [normalize_text(cell.get_text(" ", strip=True)) for cell in header_row.find_all(["th", "td"])]
+    pub_col_idx: int | None = None
+    for idx, header_text in enumerate(headers):
+        if _PUB_DATE_HEADER_RE.search(header_text):
+            pub_col_idx = idx
+            break
+    if pub_col_idx is None:
+        return None
+
+    cells = row.find_all(["td", "th"])
+    if pub_col_idx < len(cells):
+        return parse_publication_date(cells[pub_col_idx].get_text(" ", strip=True))
+    return None
+
+
+def _extract_listing_publication_date(anchor: object, *, base_url: str, anchor_url: str) -> date | None:
+    """Извлечь дату официального опубликования для элемента списка ЦБ."""
+    container = _find_item_container(anchor, base_url=base_url, anchor_url=anchor_url)
+    if container is None:
+        return None
+
+    container_text = container.get_text(" ", strip=True)
+    # 1. Явная метка «Официально опубликовано» / «Дата опубликования» / «Дата публикации»
+    official_date = extract_official_publication_date(container_text)
+    if official_date is not None:
+        return official_date
+
+    # 2. Таблица с отдельным столбцом «Официально опубликовано» в <thead>/<th>
+    table_date = _extract_table_publication_date(container)
+    if table_date is not None:
+        return table_date
+
+    # 3. Запасной вариант, если явной метки нет (например, простая строка с одной датой)
+    return parse_publication_date(container_text)
+
+
 def parse_cbr_listing_html(html: str, *, base_url: str) -> list[PublicationLink]:
     """Извлечь список ссылок на публикации из HTML-страницы раздела Банка России."""
     soup = BeautifulSoup(html, "html.parser")
@@ -126,12 +212,7 @@ def parse_cbr_listing_html(html: str, *, base_url: str) -> list[PublicationLink]
         seen_urls.add(full_url)
 
         title = normalize_text(anchor.get_text(" ", strip=True)) or None
-
-        # Ищем дату рядом со ссылкой (в ближайшем блоке/строке таблицы)
-        published_on: date | None = None
-        parent = anchor.find_parent(["tr", "li", "article", "div"])
-        if parent is not None:
-            published_on = parse_publication_date(parent.get_text(" ", strip=True))
+        published_on = _extract_listing_publication_date(anchor, base_url=base_url, anchor_url=full_url)
 
         links.append(
             PublicationLink(
@@ -313,7 +394,11 @@ class CbrAdapter:
         raw_html = response.text
         html_text = extract_text_from_html(raw_html)
         resolved_title = title or extract_title_from_html(raw_html) or f"Публикация Банка России ({resolved_external_id})"
-        resolved_date = published_on or parse_publication_date(html_text)
+        resolved_date = (
+            published_on
+            or extract_official_publication_date(html_text)
+            or parse_publication_date(html_text)
+        )
 
         attachments: list[RawAttachment] = []
         text_parts: list[str] = [html_text] if html_text else []
@@ -324,8 +409,11 @@ class CbrAdapter:
             try:
                 att_resp = self._get(attachment_url)
             except SourceFetchError as exc:
-                extraction_errors.append(f"Не удалось скачать вложение {attachment_url}: {exc}")
-                continue
+                # Временный сбой загрузки вложения (например, HTTP 503) — это ошибка попытки,
+                # а не новая редакция документа: пробрасываем выше, чтобы не портить историю редакций.
+                raise SourceFetchError(
+                    f"Не удалось скачать вложение {attachment_url} для {final_url}: {exc}"
+                ) from exc
 
             att_ct = att_resp.headers.get("content-type", "application/pdf")
             if not _is_pdf_response(attachment_url, att_ct, att_resp.content):

@@ -15,9 +15,11 @@ from radar.ingest import (
     IngestService,
     PdfExtractionError,
     PublicationRepository,
+    SourceFetchError,
     build_cbr_external_id,
     canonicalize_url,
     compute_content_hash,
+    extract_official_publication_date,
     extract_text_from_html,
     extract_text_from_pdf,
     extract_title_from_html,
@@ -514,5 +516,177 @@ def test_pdf_attachment_with_query_params_is_downloaded_and_saved(tmp_path: Path
             assert saved_attachment.name == "notice.pdf"
             assert saved_attachment.exists()
             assert saved_attachment.read_bytes() == pdf_bytes
+    finally:
+        repo.close()
+
+
+# ---------------------------------------------------------------------------
+# Регрессионные тесты по второму раунду ревью PR #21
+# ---------------------------------------------------------------------------
+
+
+def test_official_publication_date_and_date_filter_with_three_dates() -> None:
+    """Парсер берёт дату из поля «Официально опубликовано», а не дату акта или регистрации."""
+    assert (
+        extract_official_publication_date(
+            "Указание № 7396-У от 29.06.2026. Зарегистрировано 15.07.2026. Официально опубликовано: 03.12.2026"
+        )
+        == date(2026, 12, 3)
+    )
+
+    section_url = "https://www.cbr.ru/analytics/na_vr/"
+    # Вариант 1: карточки (div с вложенными блоками) — все три даты присутствуют
+    cards_html = """
+    <html><body>
+      <div class="list">
+        <div class="item">
+          <div class="title">
+            <a href="/Queries/UniDbQuery/File/90134/7396">Указание Банка России от 29.06.2026 № 7396-У</a>
+          </div>
+          <div class="meta">
+            <span>Дата акта: 29.06.2026</span>
+            <span>Зарегистрировано в Минюсте: 15.07.2026</span>
+            <span>Официально опубликовано: 03.12.2026</span>
+          </div>
+        </div>
+        <div class="item">
+          <div class="title">
+            <a href="/Queries/UniDbQuery/File/90134/7300">Указание Банка России от 10.05.2026 № 7300-У</a>
+          </div>
+          <div class="meta">
+            <span>Официально опубликовано: 01.12.2026</span>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+
+    def cards_handler(request: httpx.Request) -> httpx.Response:
+        if canonicalize_url(str(request.url)) == canonicalize_url(section_url):
+            return httpx.Response(200, text=cards_html, headers={"content-type": "text/html; charset=utf-8"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(cards_handler)) as client:
+        adapter = CbrAdapter(section_url=section_url, http_client=client)
+        links = adapter.discover_links(since=date(2026, 12, 3), until=date(2026, 12, 3))
+        assert len(links) == 1
+        assert links[0].external_id == "cbr-unidb-90134-7396"
+        assert links[0].published_on == date(2026, 12, 3)
+
+    # Вариант 2: таблица с колонками «Дата акта», «Дата регистрации», «Официально опубликовано»
+    table_html = """
+    <html><body>
+      <table>
+        <thead>
+          <tr>
+            <th>Дата акта</th>
+            <th>Дата регистрации</th>
+            <th>Официально опубликовано</th>
+            <th>Документ</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>29.06.2026</td>
+            <td>15.07.2026</td>
+            <td>03.12.2026</td>
+            <td><a href="/Queries/UniDbQuery/File/90134/7396">Указание № 7396-У</a></td>
+          </tr>
+        </tbody>
+      </table>
+    </body></html>
+    """
+    table_links = parse_cbr_listing_html(table_html, base_url=section_url)
+    assert len(table_links) == 1
+    assert table_links[0].published_on == date(2026, 12, 3)
+
+
+def test_attachment_503_records_failed_attempt_without_creating_false_revisions(tmp_path: Path) -> None:
+    """Последовательность «PDF 200 -> PDF 503 -> тот же PDF 200» оставляет ровно 1 редакцию.
+
+    Ошибка загрузки вложения фиксируется отдельно в `ingest_attempts` и не засоряет историю редакций.
+    """
+    section_url = "https://www.cbr.ru/analytics/na_vr/"
+    doc_url = "https://www.cbr.ru/na/7396"
+    pdf_url = "https://www.cbr.ru/Queries/UniDbQuery/File/90134/7396"
+    listing_html = """
+    <html><body>
+      <div class="item">
+        <a href="/na/7396">Указание № 7396-У</a>
+        <span>Официально опубликовано: 03.12.2026</span>
+      </div>
+    </body></html>
+    """
+    doc_html = """
+    <html><body><main>
+      <h1>Указание № 7396-У</h1>
+      <p>Официально опубликовано: 03.12.2026</p>
+      <a href="/Queries/UniDbQuery/File/90134/7396">Скачать PDF</a>
+    </main></body></html>
+    """
+    pdf_bytes = _make_pdf_with_text("Stable PDF content 7396-U")
+    pdf_status = {"code": 200}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = canonicalize_url(str(request.url))
+        if url == canonicalize_url(section_url):
+            return httpx.Response(200, text=listing_html, headers={"content-type": "text/html; charset=utf-8"})
+        if url == doc_url:
+            return httpx.Response(200, text=doc_html, headers={"content-type": "text/html; charset=utf-8"})
+        if url == pdf_url:
+            if pdf_status["code"] == 200:
+                return httpx.Response(200, content=pdf_bytes, headers={"content-type": "application/pdf"})
+            return httpx.Response(503, text="Service Unavailable")
+        return httpx.Response(404)
+
+    repo = PublicationRepository("sqlite:///:memory:")
+    repo.init_db()
+    artifacts = FileArtifactStore(tmp_path / "raw")
+
+    try:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            adapter = CbrAdapter(section_url=section_url, http_client=client)
+            service = IngestService(adapter=adapter, repository=repo, artifact_store=artifacts)
+
+            # 1. PDF успешно скачался -> 1 публикация, 1 редакция, 0 ошибок
+            report1 = service.run_section()
+            assert report1.created_count == 1
+            assert report1.error_count == 0
+            assert repo.count_publications() == 1
+            assert repo.count_revisions() == 1
+            assert repo.count_failed_attempts() == 0
+
+            # 2. Сервер вернул 503 на PDF -> ошибка пишется в ingest_attempts, новая редакция НЕ создаётся
+            pdf_status["code"] = 503
+            report2 = service.run_section()
+            assert report2.created_count == 0
+            assert report2.new_revision_count == 0
+            assert report2.error_count == 1
+            assert repo.count_publications() == 1
+            assert repo.count_revisions() == 1
+            attempts = repo.list_failed_attempts(source="cbr", canonical_url=doc_url)
+            assert len(attempts) == 1
+            assert "503" in attempts[0].error_message
+
+            # Прямой вызов ingest_url при 503 также не создаёт ложную редакцию и фиксирует попытку
+            with pytest.raises(SourceFetchError, match="503"):
+                service.ingest_url(doc_url)
+            assert repo.count_publications() == 1
+            assert repo.count_revisions() == 1
+            assert repo.count_failed_attempts(canonical_url=doc_url) == 2
+
+            # 3. Сервер восстановился, тот же PDF снова скачался -> по-прежнему 1 публикация и 1 редакция
+            pdf_status["code"] = 200
+            report3 = service.run_section()
+            assert report3.unchanged_count == 1
+            assert report3.new_revision_count == 0
+            assert report3.error_count == 0
+            assert repo.count_publications() == 1
+            assert repo.count_revisions() == 1
+            stored = repo.get_by_external_id("cbr", "cbr-na-7396")
+            assert stored is not None
+            assert len(stored.revisions) == 1
+            assert stored.revisions[0].revision == 1
+            assert "Stable PDF content 7396-U" in stored.revisions[0].extracted_text
     finally:
         repo.close()
