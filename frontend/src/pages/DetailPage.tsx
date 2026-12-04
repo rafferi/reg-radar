@@ -1,12 +1,14 @@
-import { useParams, useNavigate } from 'react-router-dom';
-import { ExternalLink, AlertTriangle, AlertCircle } from 'lucide-react';
+import { useParams, Link } from 'react-router-dom';
+import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
 import MatchItem from '../components/MatchItem';
+import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
+
+type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const { getPublication } = usePublications();
 
   const publication = id ? getPublication(id) : undefined;
@@ -18,59 +20,83 @@ export default function DetailPage() {
           <p className="text-main font-medium" style={{ fontSize: '18px', marginBottom: '16px' }}>
             Публикация не найдена
           </p>
-          <button onClick={() => navigate('/')} className="glass-button-secondary">
+          <Link to="/" className="glass-button-secondary">
             ← Назад к ленте
-          </button>
+          </Link>
         </div>
       </div>
     );
   }
 
   const badge = getDecisionBadge(publication.decision, publication.processing_status);
+  const variant: BadgeVariant = badge.className.includes('success')
+    ? 'success'
+    : badge.className.includes('warning')
+    ? 'warning'
+    : badge.className.includes('error')
+    ? 'error'
+    : badge.className.includes('info')
+    ? 'info'
+    : 'neutral';
 
   return (
     <div className="max-w-4xl mx-auto px-6 py-8">
-      {/* Кнопка назад */}
-      <button onClick={() => navigate('/')} className="glass-button-secondary" style={{ marginBottom: '24px' }}>
-        ← Назад к ленте
-      </button>
-
-      {/* Заголовок */}
-      <h1 className="text-dark font-bold" style={{ fontSize: '28px', marginBottom: '12px' }}>
-        {publication.title}
-      </h1>
-
-      {/* Мета-строка */}
-      <div className="flex flex-wrap items-center gap-3" style={{ marginBottom: '24px' }}>
-        <span className="text-secondary" style={{ fontSize: '14px' }}>
-          {publication.source_name}
-        </span>
-        <span className="text-secondary">·</span>
-        <span className="text-secondary" style={{ fontSize: '14px' }}>
-          {formatDate(publication.published_on)}
-        </span>
-        <span className="text-secondary">·</span>
-        <span className="text-secondary" style={{ fontSize: '14px' }}>
-          Регламент: {publication.regulation_version}
-        </span>
-        <span className="text-secondary">·</span>
-        <span className={badge.className}>{badge.label}</span>
-        {publication.revision > 1 && (
-          <span className="text-secondary" style={{ fontSize: '12px' }}>
-            ред. {publication.revision}
-          </span>
-        )}
-      </div>
-
-      {/* Кнопка открыть источник */}
-      <button
-        onClick={() => window.open(publication.source_url, '_blank')}
-        className="glass-button-primary inline-flex items-center gap-2"
-        style={{ marginBottom: '24px' }}
+      {/* Хлебные крошки — кнопка назад */}
+      <Link
+        to="/"
+        className="glass-button-secondary inline-flex items-center gap-2"
+        style={{ marginBottom: '24px', fontSize: '14px' }}
       >
-        <ExternalLink size={16} />
-        Открыть источник
-      </button>
+        <span>←</span>
+        <span>Назад к ленте</span>
+      </Link>
+
+      {/* Hero-блок: заголовок + мета + кнопка источника */}
+      <div
+        className="animate-card-in"
+        style={{
+          background: 'linear-gradient(135deg, rgba(124, 92, 252, 0.18), rgba(30, 27, 75, 0.10))',
+          backdropFilter: 'blur(20px)',
+          WebkitBackdropFilter: 'blur(20px)',
+          border: '1px solid rgba(255, 255, 255, 0.4)',
+          borderRadius: '24px',
+          padding: '28px',
+          marginBottom: '24px',
+        }}
+      >
+        <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>
+          {publication.title}
+        </h1>
+
+        <div className="flex flex-wrap items-center gap-3" style={{ marginBottom: '16px' }}>
+          <span className="text-secondary" style={{ fontSize: '14px' }}>
+            {publication.source_name}
+          </span>
+          <span className="text-secondary">·</span>
+          <span className="text-secondary" style={{ fontSize: '14px' }}>
+            {formatDate(publication.published_on)}
+          </span>
+          <span className="text-secondary">·</span>
+          <span className="text-secondary" style={{ fontSize: '14px' }}>
+            Регламент: {publication.regulation_version}
+          </span>
+          <span className="text-secondary">·</span>
+          <Badge variant={variant} label={badge.label} />
+          {publication.revision > 1 && (
+            <span className="text-secondary" style={{ fontSize: '12px' }}>
+              ред. {publication.revision}
+            </span>
+          )}
+        </div>
+
+        <button
+          onClick={() => window.open(publication.source_url, '_blank')}
+          className="glass-button-primary inline-flex items-center gap-2"
+        >
+          <ExternalLink size={16} />
+          Открыть источник
+        </button>
+      </div>
 
       {/* Резюме */}
       {publication.summary && (
@@ -81,17 +107,27 @@ export default function DetailPage() {
           >
             Резюме
           </p>
-          <div className="glass-card">
-            <p className="text-main" style={{ fontSize: '14px' }}>
-              {publication.summary}
-            </p>
+          <div className="glass-card animate-card-in" style={{ animationDelay: '0.1s' }}>
+            <div className="flex items-start gap-3">
+              <Sparkles
+                size={16}
+                className="text-primary"
+                style={{ marginTop: '2px', flexShrink: 0 }}
+              />
+              <p className="text-main" style={{ fontSize: '14px' }}>
+                {publication.summary}
+              </p>
+            </div>
           </div>
         </div>
       )}
 
       {/* Спец-блок: нужна проверка */}
       {publication.decision === 'needs_review' && (
-        <div className="glass-card flex items-start gap-3" style={{ marginTop: '24px', borderLeft: '4px solid #F59E0B' }}>
+        <div
+          className="glass-card animate-card-in flex items-start gap-3"
+          style={{ marginTop: '24px', borderLeft: '4px solid #F59E0B', animationDelay: '0.15s' }}
+        >
           <AlertTriangle size={20} className="text-warning" style={{ flexShrink: 0, marginTop: '2px' }} />
           <div>
             <p className="text-main font-semibold" style={{ fontSize: '16px', marginBottom: '4px' }}>
@@ -106,7 +142,10 @@ export default function DetailPage() {
 
       {/* Спец-блок: обработка идёт */}
       {publication.processing_status === 'pending' && (
-        <div className="glass-card flex items-center gap-3" style={{ marginTop: '24px' }}>
+        <div
+          className="glass-card animate-card-in flex items-center gap-3"
+          style={{ marginTop: '24px', animationDelay: '0.15s' }}
+        >
           <div
             className="animate-spin rounded-full border-2 border-primary border-t-transparent"
             style={{ width: '24px', height: '24px', flexShrink: 0 }}
@@ -119,7 +158,10 @@ export default function DetailPage() {
 
       {/* Спец-блок: ошибка обработки */}
       {publication.processing_status === 'failed' && (
-        <div className="glass-card flex items-start gap-3" style={{ marginTop: '24px', borderLeft: '4px solid #EF4444' }}>
+        <div
+          className="glass-card animate-card-in flex items-start gap-3"
+          style={{ marginTop: '24px', borderLeft: '4px solid #EF4444', animationDelay: '0.15s' }}
+        >
           <AlertCircle size={20} className="text-error" style={{ flexShrink: 0, marginTop: '2px' }} />
           <div>
             <p className="text-main font-semibold" style={{ fontSize: '16px', marginBottom: '4px' }}>
@@ -135,12 +177,18 @@ export default function DetailPage() {
       {/* Затронутые пункты регламента */}
       {publication.matches.length > 0 && (
         <div style={{ marginTop: '32px' }}>
-          <h2 className="text-dark font-semibold" style={{ fontSize: '20px', marginBottom: '16px' }}>
-            Затронутые пункты регламента
-          </h2>
-          <p className="text-secondary" style={{ fontSize: '12px', marginBottom: '16px' }}>
-            Регламент: {publication.regulation_version}
-          </p>
+          <div className="animate-card-in" style={{ animationDelay: '0.2s', marginBottom: '16px' }}>
+            <div className="flex items-center gap-2" style={{ marginBottom: '8px' }}>
+              <BookOpen size={20} className="text-primary" />
+              <h2 className="text-dark font-semibold" style={{ fontSize: '20px' }}>
+                Затронутые пункты регламента
+              </h2>
+            </div>
+            <p className="text-secondary" style={{ fontSize: '12px' }}>
+              Регламент: {publication.regulation_version}
+            </p>
+          </div>
+
           <div className="space-y-4">
             {publication.matches.map((match, index) => (
               <MatchItem key={`${match.clause_id}-${index}`} match={match} />
