@@ -35,12 +35,14 @@ export default function ReportButton({ publications }: ReportButtonProps) {
   const [downloaded, setDownloaded] = useState<boolean>(false);
 
   const todayISO = toISODate(todayDate);
+  const allDates = publications.map((publication) => publication.published_on).sort();
+  const validRange = Boolean(fromDate && toDate && fromDate <= toDate);
 
   const presets = [
-    { label: 'Последняя неделя', from: daysAgo(7), to: todayISO },
+    { label: 'Последняя неделя', from: daysAgo(6), to: todayISO },
     { label: 'Этот месяц', from: firstDayOfMonth(), to: todayISO },
     { label: 'Квартал', from: daysAgo(90), to: todayISO },
-    { label: 'Всё время', from: '2020-01-01', to: todayISO },
+    { label: 'Всё время', from: allDates[0] ?? todayISO, to: allDates.at(-1) ?? todayISO },
   ];
 
   const activePreset = presets.find(
@@ -48,6 +50,7 @@ export default function ReportButton({ publications }: ReportButtonProps) {
   );
 
   const handleDownload = () => {
+    if (!validRange) return;
     const markdown = buildReportMarkdown(publications, fromDate, toDate);
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -106,7 +109,7 @@ export default function ReportButton({ publications }: ReportButtonProps) {
 
       {/* Ряд с input-ами */}
       <div
-        className="flex gap-2"
+        className="flex flex-col gap-2 sm:flex-row"
         style={{ marginTop: '12px', alignItems: 'flex-end' }}
       >
         <label className="flex flex-col flex-1">
@@ -138,10 +141,16 @@ export default function ReportButton({ publications }: ReportButtonProps) {
           />
         </label>
       </div>
+      {!validRange && (
+        <p role="alert" className="text-error mt-2 text-sm">
+          Укажите обе даты. Дата начала должна быть не позже даты окончания.
+        </p>
+      )}
 
       {/* Кнопка скачивания */}
       <button
         onClick={handleDownload}
+        disabled={!validRange}
         className="glass-button-primary inline-flex items-center justify-center gap-2"
         style={{ marginTop: '12px', width: '100%' }}
       >
@@ -151,7 +160,7 @@ export default function ReportButton({ publications }: ReportButtonProps) {
 
       {/* Сообщение об успехе */}
       {downloaded && (
-        <div className="flex items-center gap-2" style={{ marginTop: '12px' }}>
+        <div role="status" className="flex items-center gap-2" style={{ marginTop: '12px' }}>
           <CheckCircle2 size={16} className="text-success" />
           <span
             className="text-success"

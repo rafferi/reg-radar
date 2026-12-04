@@ -25,7 +25,7 @@ export default function FeedPage() {
       statusMatch = p.decision === 'irrelevant';
     }
     return sourceMatch && statusMatch;
-  });
+  }).sort((a, b) => b.published_on.localeCompare(a.published_on));
 
   const sourceButtons: { value: SourceFilter; label: string }[] = [
     { value: 'all', label: 'Все' },
@@ -36,7 +36,7 @@ export default function FeedPage() {
   const statusButtons: { value: StatusFilter; label: string }[] = [
     { value: 'all', label: 'Все' },
     { value: 'attention', label: 'Требуют внимания' },
-    { value: 'checked', label: 'Проверенные' },
+    { value: 'checked', label: 'Не относятся' },
   ];
 
   const kpiCards = [
@@ -99,9 +99,9 @@ export default function FeedPage() {
       <div className="max-w-5xl mx-auto px-6 py-8">
         {/* Шапка — одна строка, две колонки */}
         <header className="pb-4 mb-5 border-b border-white/30">
-          <div className="flex justify-between items-start gap-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
             {/* Левая колонка: логотип + заголовок */}
-            <div className="flex items-center gap-3" style={{ flexShrink: 0 }}>
+            <div className="flex items-center gap-3">
               <div
                 className="flex items-center justify-center rounded-2xl"
                 style={{
@@ -116,21 +116,18 @@ export default function FeedPage() {
               <div className="flex flex-col">
                 <h1
                   className="text-dark font-bold"
-                  style={{ fontSize: '26px', lineHeight: 1.2, whiteSpace: 'nowrap' }}
+                  style={{ fontSize: '26px', lineHeight: 1.2 }}
                 >
                   Регуляторный радар
                 </h1>
                 <p className="text-secondary" style={{ fontSize: '12px' }}>
-                  мониторинг нормативных публикаций
+                  Учебные публикации и статусы источников
                 </p>
               </div>
             </div>
 
             {/* Правая колонка: кнопка «Регламент» + индикаторы источников */}
-            <div
-              className="flex flex-col items-end gap-2"
-              style={{ alignItems: 'flex-end' }}
-            >
+            <div className="flex flex-col items-start sm:items-end gap-2">
               <Link
                 to="/regulations"
                 className="glass-button-secondary inline-flex items-center gap-2"
@@ -142,7 +139,7 @@ export default function FeedPage() {
 
               {sources.length > 0 && (
                 <div
-                  className="flex gap-2 flex-wrap justify-end"
+                  className="flex gap-2 flex-wrap sm:justify-end"
                   style={{ maxWidth: '100%' }}
                 >
                   {sources.map((src) => (
@@ -206,6 +203,7 @@ export default function FeedPage() {
               <button
                 key={btn.value}
                 onClick={() => setSourceFilter(btn.value)}
+                aria-pressed={sourceFilter === btn.value}
                 className={pillClass(sourceFilter === btn.value)}
                 style={pillStyle(sourceFilter === btn.value)}
               >
@@ -228,6 +226,7 @@ export default function FeedPage() {
               <button
                 key={btn.value}
                 onClick={() => setStatusFilter(btn.value)}
+                aria-pressed={statusFilter === btn.value}
                 className={pillClass(statusFilter === btn.value)}
                 style={pillStyle(statusFilter === btn.value)}
               >

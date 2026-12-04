@@ -95,6 +95,7 @@ export default function DetailPage() {
         <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>
           {publication.title}
         </h1>
+        <p className="text-main mb-3">Учебный пример</p>
 
         <div className="flex flex-wrap items-center gap-3" style={{ marginBottom: '16px' }}>
           <span className="text-secondary" style={{ fontSize: '14px' }}>
@@ -117,13 +118,15 @@ export default function DetailPage() {
           )}
         </div>
 
-        <button
-          onClick={() => window.open(publication.source_url, '_blank')}
+        <a
+          href={publication.source_url}
+          target="_blank"
+          rel="noopener noreferrer"
           className="glass-button-primary inline-flex items-center gap-2"
         >
           <ExternalLink size={16} />
-          Открыть источник
-        </button>
+          Открыть учебную ссылку
+        </a>
       </div>
 
       {/* Резюме */}
@@ -212,7 +215,7 @@ export default function DetailPage() {
             style={{ width: '24px', height: '24px', flexShrink: 0 }}
           />
           <p className="text-secondary" style={{ fontSize: '14px' }}>
-            Документ обрабатывается. Результаты появятся автоматически.
+            В этом учебном примере обработка ещё не завершена.
           </p>
         </div>
       )}
@@ -252,7 +255,11 @@ export default function DetailPage() {
 
           <div className="space-y-4">
             {publication.matches.map((match, index) => (
-              <MatchItem key={`${match.clause_id}-${index}`} match={match} />
+              <MatchItem
+                key={`${match.clause_id}-${index}`}
+                match={match}
+                regulationVersion={publication.regulation_version}
+              />
             ))}
           </div>
         </div>

@@ -47,16 +47,13 @@ export default function SourceIndicator({ sourceName, status }: SourceIndicatorP
           {sourceName}
         </span>
 
-        {hasError ? (
+        {hasError && (
           <span
             className="text-secondary flex items-center"
             style={{
               fontSize: '11px',
               lineHeight: 1.3,
               gap: '4px',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
               maxWidth: '200px',
             }}
             title={status.error ?? ''}
@@ -64,14 +61,13 @@ export default function SourceIndicator({ sourceName, status }: SourceIndicatorP
             <AlertTriangle size={12} className="text-warning" style={{ flexShrink: 0 }} />
             {status.error}
           </span>
-        ) : (
-          <span
-            className="text-secondary"
-            style={{ fontSize: '11px', lineHeight: 1.3 }}
-          >
-            Обход: {formatRelativeTime(status.last_attempt)}
-          </span>
         )}
+        <span className="text-secondary" style={{ fontSize: '11px', lineHeight: 1.3 }}>
+          Последняя попытка: {formatRelativeTime(status.last_attempt)}
+        </span>
+        <span className="text-secondary" style={{ fontSize: '11px', lineHeight: 1.3 }}>
+          Успешный обход: {status.last_success ? formatRelativeTime(status.last_success) : 'нет данных'}
+        </span>
       </div>
     </div>
   );

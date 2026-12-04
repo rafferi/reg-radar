@@ -28,6 +28,8 @@ export function buildReportMarkdown(
   if (filtered.length === 0) {
     return `# Сводка регуляторного радара
 
+Учебные данные.
+
 Нет публикаций за выбранный период (${formatDate(fromDate)} — ${formatDate(toDate)}).`;
   }
 
@@ -37,6 +39,8 @@ export function buildReportMarkdown(
 
   const lines: string[] = [];
   lines.push('# Сводка регуляторного радара');
+  lines.push('');
+  lines.push('Учебные данные.');
   lines.push('');
   lines.push(`## Период: ${formatDate(fromDate)} — ${formatDate(toDate)}`);
   lines.push('');
@@ -52,6 +56,7 @@ export function buildReportMarkdown(
     lines.push('');
     lines.push(`- **Источник:** ${p.source_name}`);
     lines.push(`- **Дата публикации:** ${formatDate(p.published_on)}`);
+    lines.push(`- **Редакция:** ${p.revision}`);
     lines.push(`- **Статус:** ${getStatusLabel(p)}`);
     lines.push(`- **Ссылка:** ${p.source_url}`);
     lines.push('');

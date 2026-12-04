@@ -1,11 +1,14 @@
 import { FileText, BookOpen, Lightbulb, ArrowRight } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import type { Match } from '../types/api';
 
 interface MatchItemProps {
   match: Match;
+  regulationVersion: string;
 }
 
-export default function MatchItem({ match }: MatchItemProps) {
+export default function MatchItem({ match, regulationVersion }: MatchItemProps) {
+  const clauseParams = new URLSearchParams({ version: regulationVersion, clause: match.clause_id });
   const innerGlassStyle: React.CSSProperties = {
     backgroundColor: 'rgba(255, 255, 255, 0.25)',
     backdropFilter: 'blur(16px)',
@@ -18,16 +21,17 @@ export default function MatchItem({ match }: MatchItemProps) {
     <div className="glass-card animate-card-in">
       {/* Верхняя строка: чип с номером пункта + процесс */}
       <div className="flex items-center justify-between gap-3">
-        <span
-          className="text-white rounded-xl font-bold"
+        <Link
+          to={`/regulations?${clauseParams}`}
+          className="text-white rounded-xl font-bold underline"
           style={{
             background: 'linear-gradient(135deg, #7C5CFC, #1E1B4B)',
             padding: '6px 14px',
             fontSize: '16px',
           }}
         >
-          {match.clause_id}
-        </span>
+          Пункт {match.clause_id}
+        </Link>
         <span className="text-secondary" style={{ fontSize: '14px' }}>
           {match.process}
         </span>

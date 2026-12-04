@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import type { FormEvent } from 'react';
 import { BookOpen, Upload, CheckCircle2 } from 'lucide-react';
-import { useRegulations } from '../hooks/useRegulations';
+import type { useRegulations } from '../hooks/useRegulations';
 import Badge from '../components/Badge';
 import BackgroundBlobs from '../components/BackgroundBlobs';
 import { formatDate } from '../utils/format';
@@ -26,19 +27,51 @@ function getStatusBadge(
   }
 }
 
-export default function RegulationsPage() {
-  const { versions, clauses, activeVersion, uploadMarkdown, activateVersion } = useRegulations();
+export default function RegulationsPage({
+  regulations,
+}: {
+  regulations: ReturnType<typeof useRegulations>;
+}) {
+  const { versions, activeVersion, uploadMarkdown, activateVersion } = regulations;
+  const [params, setParams] = useSearchParams();
+  const requestedVersion = params.get('version');
+  const requestedClause = params.get('clause');
+  const viewedVersion = requestedVersion === null
+    ? activeVersion
+    : versions.find((entry) => entry.version === requestedVersion);
+  const viewedClauses = viewedVersion?.clauses ?? [];
+  const targetClause = viewedClauses.find((clause) => clause.clause_id === requestedClause);
 
   const [name, setName] = useState('Учебный регламент финансовой отчётности');
   const [version, setVersion] = useState('training-v3');
   const [markdown, setMarkdown] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
 
-  const handleUpload = () => {
-    if (!name.trim() || !version.trim()) return;
-    uploadMarkdown(name.trim(), markdown, version.trim());
-    setNotice(`Регламент загружен. Активная версия: ${version}`);
-    setTimeout(() => setNotice(null), 3000);
+  useEffect(() => {
+    if (requestedVersion === null) return;
+    const target = targetClause ? 'regulation-clause-' + targetClause.clause_id : 'regulation-clauses';
+    document.getElementById(target)?.scrollIntoView();
+  }, [requestedVersion, requestedClause, targetClause]);
+
+  const handleUpload = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setNotice(null);
+    setError(null);
+    const cleanName = name.trim();
+    const cleanVersion = version.trim();
+    if (!cleanName || !cleanVersion) {
+      setError('Укажите название и номер версии.');
+      return;
+    }
+    try {
+      uploadMarkdown(cleanName, markdown, cleanVersion);
+      setParams({});
+      setNotice('Регламент загружен. Активная версия: ' + cleanVersion);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Не удалось загрузить регламент.');
+    }
   };
 
   const inputStyle: React.CSSProperties = {
@@ -50,8 +83,6 @@ export default function RegulationsPage() {
     color: '#1E293B',
     width: '100%',
   };
-
-  const activeClauses = activeVersion ? clauses[activeVersion.version] : undefined;
 
   return (
     <>
@@ -75,11 +106,11 @@ export default function RegulationsPage() {
           </h1>
         </div>
         <p className="text-secondary" style={{ fontSize: '14px', marginBottom: '24px' }}>
-          Загрузите Markdown-файл с пронумерованными пунктами внутреннего регламента
+          Учебный режим. Версии, загруженные в этой вкладке, доступны до её перезагрузки.
         </p>
 
         {/* Блок загрузки */}
-        <div className="glass-card" style={{ marginBottom: '24px' }}>
+        <form onSubmit={handleUpload} className="glass-card" style={{ marginBottom: '24px' }}>
           <div className="flex items-center gap-2" style={{ marginBottom: '16px' }}>
             <Upload size={16} className="text-primary" />
             <h2 className="text-dark font-semibold" style={{ fontSize: '16px' }}>
@@ -90,6 +121,7 @@ export default function RegulationsPage() {
           <div className="flex flex-col gap-3" style={{ marginBottom: '12px' }}>
             <input
               type="text"
+              aria-label="Название регламента"
               placeholder="Название регламента"
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -97,13 +129,36 @@ export default function RegulationsPage() {
             />
             <input
               type="text"
+              aria-label="Версия"
               placeholder="Версия"
               value={version}
               onChange={(e) => setVersion(e.target.value)}
               style={inputStyle}
             />
+            <label className="flex flex-col gap-1">
+              Markdown-файл
+              <input
+                type="file"
+                accept=".md,.markdown,text/markdown"
+                disabled={readingFile}
+                onChange={async (event) => {
+                  const file = event.currentTarget.files?.[0];
+                  if (!file) return;
+                  setReadingFile(true);
+                  setError(null);
+                  try {
+                    setMarkdown(await file.text());
+                  } catch {
+                    setError('Не удалось прочитать Markdown-файл.');
+                  } finally {
+                    setReadingFile(false);
+                  }
+                }}
+              />
+            </label>
             <textarea
               rows={8}
+              aria-label="Текст Markdown с пронумерованными заголовками"
               placeholder="## 4.1 Сбор данных&#10;Текст пункта...&#10;&#10;## 4.2 Подготовка отчёта&#10;Текст пункта..."
               value={markdown}
               onChange={(e) => setMarkdown(e.target.value)}
@@ -112,23 +167,25 @@ export default function RegulationsPage() {
           </div>
 
           <button
-            onClick={handleUpload}
+            type="submit"
+            disabled={readingFile}
             className="glass-button-primary inline-flex items-center justify-center gap-2"
             style={{ width: '100%' }}
           >
             <Upload size={16} />
-            Загрузить и проиндексировать
+            Загрузить регламент
           </button>
 
           {notice && (
-            <div className="flex items-center gap-2" style={{ marginTop: '12px' }}>
+            <div role="status" className="flex items-center gap-2" style={{ marginTop: '12px' }}>
               <CheckCircle2 size={16} className="text-success" />
               <span className="text-success" style={{ fontSize: '13px', fontWeight: 500 }}>
                 {notice}
               </span>
             </div>
           )}
-        </div>
+          {error && <p role="alert" className="text-error mt-3">{error}</p>}
+        </form>
 
         {/* Список версий */}
         <div style={{ marginBottom: '24px' }}>
@@ -162,9 +219,13 @@ export default function RegulationsPage() {
                         Текущая версия
                       </span>
                     </div>
-                  ) : (
+                  ) : v.status === 'inactive' ? (
                     <button
-                      onClick={() => activateVersion(v.version)}
+                      onClick={() => {
+                        activateVersion(v.version);
+                        setParams({});
+                        setNotice(null);
+                      }}
                       style={{
                         marginTop: '12px',
                         fontSize: '13px',
@@ -189,27 +250,38 @@ export default function RegulationsPage() {
                     >
                       Сделать активной
                     </button>
-                  )}
+                  ) : null}
+                  <Link
+                    to={'/regulations?' + new URLSearchParams({ version: v.version })}
+                    className="block text-main underline mt-3"
+                  >
+                    Посмотреть пункты <span className="sr-only">версии {v.version}</span>
+                  </Link>
                 </div>
               );
             })}
           </div>
         </div>
 
-        {/* Блок пунктов активной версии */}
-        {activeVersion ? (
-          <div>
+        {/* Пункты выбранной версии или активной версии по умолчанию */}
+        {viewedVersion ? (
+          <div id="regulation-clauses">
             <h2
               className="text-dark font-semibold"
               style={{ fontSize: '18px', marginBottom: '12px' }}
             >
-              Пункты регламента: {activeVersion.name}
+              Пункты регламента: {viewedVersion.name} ({viewedVersion.version})
             </h2>
 
-            {activeClauses && activeClauses.length > 0 ? (
+            {requestedClause && !targetClause && <p role="alert">Пункт {requestedClause} не найден.</p>}
+            {viewedClauses.length > 0 ? (
               <div className="space-y-3">
-                {activeClauses.map((clause) => (
-                  <div key={clause.clause_id} className="glass-card">
+                {viewedClauses.map((clause) => (
+                  <div
+                    key={clause.clause_id}
+                    id={'regulation-clause-' + clause.clause_id}
+                    className={'glass-card' + (targetClause === clause ? ' ring-2 ring-primary' : '')}
+                  >
                     <div className="flex items-start gap-3">
                       <span
                         className="text-white font-bold"
@@ -228,7 +300,7 @@ export default function RegulationsPage() {
                           {clause.process}
                         </span>
                         <span
-                          className="text-secondary"
+                          className="text-secondary whitespace-pre-wrap"
                           style={{ fontSize: '14px', marginTop: '4px' }}
                         >
                           {clause.text}
@@ -241,15 +313,17 @@ export default function RegulationsPage() {
             ) : (
               <div className="glass-card">
                 <p className="text-secondary" style={{ fontSize: '14px', fontStyle: 'italic' }}>
-                  Пункты будут доступны после подключения API анализа
+                  В этой версии нет пунктов.
                 </p>
               </div>
             )}
           </div>
         ) : (
-          <div className="glass-card text-center">
+          <div id="regulation-clauses" className="glass-card text-center">
             <p className="text-secondary" style={{ fontSize: '14px' }}>
-              Нет активной версии регламента. Загрузите первую версию выше.
+              {requestedVersion
+                ? 'Версия регламента не найдена.'
+                : 'Нет активной версии регламента. Загрузите первую версию выше.'}
             </p>
           </div>
         )}

@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { formatDate, getDecisionBadge } from '../utils/format';
 import type { Publication } from '../types/api';
 import Badge from './Badge';
@@ -10,7 +10,6 @@ interface PublicationCardProps {
 type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
 export default function PublicationCard({ publication }: PublicationCardProps) {
-  const navigate = useNavigate();
   const badge = getDecisionBadge(publication.decision, publication.processing_status);
 
   const variant: BadgeVariant = badge.className.includes('success')
@@ -33,9 +32,9 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
   };
 
   return (
-    <div
-      onClick={() => navigate(`/publication/${publication.id}`)}
-      className="glass-card glass-card-hover cursor-pointer"
+    <Link
+      to={`/publication/${encodeURIComponent(publication.id)}`}
+      className="glass-card glass-card-hover block"
       style={{
         borderLeft: getBorderLeft(),
         backgroundColor: 'rgba(255, 255, 255, 0.35)',
@@ -45,7 +44,7 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
       }}
     >
       <div className="flex items-start justify-between gap-3">
-        <h3 className="text-main font-bold truncate" style={{ fontSize: '19px' }}>
+        <h3 className="text-main font-bold break-words min-w-0" style={{ fontSize: '19px' }}>
           {publication.title}
         </h3>
         <Badge variant={variant} label={badge.label} />
@@ -66,6 +65,6 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
           Затронуто пунктов: {publication.matches.length}
         </p>
       )}
-    </div>
+    </Link>
   );
 }
