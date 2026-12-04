@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen, Download } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
@@ -11,6 +12,11 @@ type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const { getPublication } = usePublications();
+
+  // Автоскролл вверх при открытии/смене публикации
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [id]);
 
   const publication = id ? getPublication(id) : undefined;
 
