@@ -78,7 +78,9 @@ def ingest(dataset, live):
                     doc = adapter.fetch_publication(item["url"])
                     row = dict(status=doc.extraction_status, chars=len(doc.extracted_text),
                                title=doc.title, date=str(doc.published_on),
-                               attachments=len(doc.attachments),
+                               attachments=[a.filename for a in doc.attachments],
+                               html_chars=len(doc.extracted_text.split("[Вложение:")[0]),
+                               has_body=("кредитован" if item["id"] == "cbr-33021" else "датасет") in doc.extracted_text.lower(),
                                preview=" ".join(doc.extracted_text.split())[:120],
                                title_offset=doc.extracted_text.find(doc.title),
                                markers=[s for s in ("Что вы хотите найти", "Карта сайта", "Обратная связь",

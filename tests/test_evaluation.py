@@ -19,3 +19,16 @@ def test_offline_evaluation():
     assert parser["extracted"] == parser["documents"] == parser["unchanged"] == 15
     assert parser["revisions"] == 16 and parser["update"] == "new_revision"
     assert 0 <= report["recall_at_1"] <= report["recall_at_5"] <= 1
+
+
+def test_page_chrome_is_not_a_publication_attachment():
+    from radar.ingest.cbr import _extract_pdf_attachment_urls
+
+    html = """
+    <nav><a href="/shared.pdf">Справка</a></nav>
+    <main><a href="/report.pdf">Приложение</a></main>
+    <footer><a href="/other.pdf">Документы сайта</a></footer>
+    """
+    assert _extract_pdf_attachment_urls(html, "https://www.cbr.ru/press/event?id=1") == [
+        "https://www.cbr.ru/report.pdf"
+    ]
