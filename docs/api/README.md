@@ -27,3 +27,11 @@ POST /publications/collect возвращает 202 и job_id. Опрос GET /j
 POST /regulations принимает multipart/form-data с полями name, version и file (.md, UTF-8). При indexing клиент опрашивает версию до active или failed. При неудаче предыдущая активная версия остаётся доступной.
 
 PATCH /settings принимает только изменяемые поля. Минимум 60 секунд — предложение для обсуждения. Часовой пояс в формате IANA. Пустой last_attempt означает отсутствие попыток. Ошибка источника не обнуляет last_success. Повторная отметка уведомления прочитанным возвращает ту же запись.
+
+## Проверка карточки без HTTP-сервера
+
+[Пять учебных ответов](cards.json) покрывают ожидание, ошибку, ручную проверку, нерелевантный документ и подтверждённое совпадение. Это примеры формата, идентификаторы contract-* относятся только к ним.
+
+- На сервере вызывайте `publication_response(result, source=record.source, source_name=record.source_name)` из `radar.analysis.publication`. Передавайте запись той же публикации. Поле reason при сбое содержит безопасное сообщение.
+- В клиенте для входящих данных используйте `PublicationResponse` и `SourceResponse` из `frontend/src/types/publicationResponse.ts`. Типы существующих учебных экранов остаются отдельными. Проверяйте статус перед обращением к matches и наличие даты перед фильтрацией.
+- `python -m pytest tests/test_publication_contract.py` сверяет ответы с Python и OpenAPI. `npm run build` в frontend проверяет эти же примеры компилятором TypeScript. При обновлении cards.json синхронно обновите массив в publicationResponse.test.ts.
