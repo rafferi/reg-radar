@@ -1,0 +1,26 @@
+{
+  "cbr-33021": [
+    "relevant",
+    [
+      "4.2"
+    ]
+  ],
+  "cbr-28000": [
+    "needs_review",
+    []
+  ],
+  "test-1": [
+    "relevant",
+    [
+      "4.2"
+    ]
+  ],
+  "test-2": [
+    "irrelevant",
+    []
+  ],
+  "test-3": [
+    "needs_review",
+    []
+  ]
+}

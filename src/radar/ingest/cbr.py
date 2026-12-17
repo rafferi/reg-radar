@@ -84,7 +84,11 @@ def _extract_pdf_attachment_urls(html: str, page_url: str) -> list[str]:
     seen: set[str] = set()
     urls: list[str] = []
     canonical_page_url = canonicalize_url(page_url)
-    for anchor in soup.find_all("a", href=True):
+    # Ссылки меню и подвала могут вести на общий PDF со всех страниц.
+    for node in soup.select("nav, footer, [role=navigation], [role=contentinfo]"):
+        node.decompose()
+    container = soup.find("main") or soup
+    for anchor in container.find_all("a", href=True):
         href = str(anchor["href"]).strip()
         if not href:
             continue

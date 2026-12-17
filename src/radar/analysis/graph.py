@@ -28,6 +28,7 @@ from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from radar.core.logging import operation
 from radar.analysis.llm import AnalysisLLM, LLMError
 from radar.analysis.prompts import (
     DEFAULT_MAX_PUBLICATION_CHARS,
@@ -151,8 +152,12 @@ class AnalysisService:
             "rejected_matches": (),
             "error_message": None,
         }
-        final_state = self._graph.invoke(initial_state)
-        return final_state["result"]
+        with operation("analysis", publication.publication_id) as log:
+            result = self._graph.invoke(initial_state)["result"]
+            log.info("publication_id=%s revision=%s status=%s decision=%s matches=%d",
+                     publication.publication_id, publication.revision,
+                     result.processing_status, result.decision, len(result.matches))
+            return result
 
     def _build_graph(self) -> Any:
         builder: StateGraph[AnalysisGraphState] = StateGraph(AnalysisGraphState)
