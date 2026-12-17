@@ -16,7 +16,8 @@ dependencies = [
     "langgraph>=1.0",
     "numpy>=1.26",
     "onnxruntime>=1.18",
-    "tokenizers>=0.19",
+    # LocalOnnxEmbedder uses enable_truncation and enable_padding from 0.x.
+    "tokenizers>=0.19,<1",
     "huggingface-hub>=0.23",
     "httpx>=0.25",
     "beautifulsoup4>=4.12",

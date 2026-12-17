@@ -77,7 +77,12 @@ def ingest(dataset, live):
                 with CbrAdapter(ca_bundle=Settings().cbr_ca_bundle or True) as adapter:
                     doc = adapter.fetch_publication(item["url"])
                     row = dict(status=doc.extraction_status, chars=len(doc.extracted_text),
-                               title=doc.title, date=str(doc.published_on))
+                               title=doc.title, date=str(doc.published_on),
+                               attachments=len(doc.attachments),
+                               preview=" ".join(doc.extracted_text.split())[:120],
+                               title_offset=doc.extracted_text.find(doc.title),
+                               markers=[s for s in ("Что вы хотите найти", "Карта сайта", "Обратная связь",
+                                                    "Интернет-приемная") if s in doc.extracted_text])
             except Exception as exc:
                 row = dict(status="failed", error=type(exc).__name__)
             result["live"].append(dict(url=item["url"], **row))
