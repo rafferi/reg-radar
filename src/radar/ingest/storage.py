@@ -10,7 +10,7 @@ import json
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -36,6 +36,7 @@ from sqlalchemy.orm import (
     selectinload,
     sessionmaker,
 )
+from sqlalchemy.pool import StaticPool
 
 from radar.ingest.parser import canonicalize_url, sanitize_filename
 from radar.ingest.schemas import (
@@ -254,8 +255,18 @@ class PublicationRepository:
             self._engine = engine
         else:
             self._prepare_sqlite_parent_dir(database_url)
-            self._engine = create_engine(database_url, future=True)
+            engine_kwargs: dict[str, Any] = {"future": True}
+            if database_url.startswith("sqlite"):
+                engine_kwargs["connect_args"] = {"check_same_thread": False}
+                if database_url in ("sqlite:///:memory:", "sqlite://"):
+                    engine_kwargs["poolclass"] = StaticPool
+            self._engine = create_engine(database_url, **engine_kwargs)
         self._session_factory = sessionmaker(bind=self._engine, expire_on_commit=False)
+
+    @property
+    def engine(self) -> Engine:
+        """Вернуть SQLAlchemy Engine (для совместного использования с модулем мониторинга)."""
+        return self._engine
 
     @staticmethod
     def _prepare_sqlite_parent_dir(database_url: str) -> None:

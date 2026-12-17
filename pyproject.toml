@@ -21,6 +21,10 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "pypdf>=4.0",
     "sqlalchemy>=2.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "apscheduler>=3.10,<4",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
