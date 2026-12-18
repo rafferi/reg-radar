@@ -3,6 +3,8 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import date
 from typing import Literal
+from html import escape
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
@@ -10,6 +12,8 @@ from fastapi.responses import JSONResponse, Response
 from radar.core.config import Settings
 from radar.core.logging import configure_logging
 from radar.monitoring.router import create_monitoring_app
+from radar.analysis.schemas import CompanyProfile
+from radar.product.profiles import ProfileConflict, ProfileResponse, ProfileUpdate
 from radar.product.service import ProductService, build_service, regulation_response
 from radar.regulation.parser import RegulationParseError
 from radar.regulation.store import RegulationIndexingError, RegulationStoreError
@@ -26,24 +30,40 @@ def date_range(start: date | None, end: date | None) -> None:
         raise problem(400, "INVALID_PERIOD", "Дата начала позже даты окончания")
 
 
+def _inline(value: str | None) -> str:
+    text = escape(" ".join((value or "").split()), quote=False)
+    return "".join("\\" + c if c in "\\\x60*_{}[]()#+!|~-" else c for c in text)
+
+
+def _source(value: str) -> str:
+    try:
+        url = urlsplit(value)
+        if (url.scheme in ("http", "https") and url.hostname and url.username is None
+                and not any(c.isspace() or c in "<>" or ord(c) < 32 for c in value)):
+            return f"<{value}>"
+    except ValueError:
+        pass
+    return "Недоступна"
+
+
 def markdown_report(cards: list[dict], start: date, end: date) -> str:
     lines = ["# Сводка регуляторного радара", f"Период: {start} — {end}", ""]
     if not cards:
         lines.append("Публикации за выбранный период отсутствуют.")
     for card in cards:
-        lines.extend((f"## {card['title']}", f"- Источник: {card['source_name']}",
-                      f"- Оригинал: {card['source_url']}", f"- Дата: {card['published_on']}",
+        lines.extend((f"## {_inline(card['title'])}", f"- Источник: {_inline(card['source_name'])}",
+                      f"- Оригинал: {_source(card['source_url'])}", f"- Дата: {card['published_on']}",
                       f"- Редакция публикации: {card['revision']}",
-                      f"- Версия регламента: {card['regulation_version'] or '—'}",
+                      f"- Версия регламента: {_inline(card['regulation_version']) or '—'}",
                       f"- Статус: {card['processing_status']}; решение: {card['decision'] or '—'}"))
         for label, key in (("Тема", "topic"), ("Резюме", "summary"), ("Причина", "reason")):
             if card[key]:
-                lines.append(f"- {label}: {card[key]}")
+                lines.append(f"- {label}: {_inline(card[key])}")
         for match in card["matches"]:
-            lines.extend((f"### Пункт {match['clause_id']} — {match['process']}",
-                          f"- Цитата публикации: {match['publication_quote']}",
-                          f"- Цитата регламента: {match['clause_quote']}",
-                          f"- Рекомендуемое действие: {match['action']}"))
+            lines.extend((f"### Пункт {_inline(match['clause_id'])} — {_inline(match['process'])}",
+                          f"- Цитата публикации: {_inline(match['publication_quote'])}",
+                          f"- Цитата регламента: {_inline(match['clause_quote'])}",
+                          f"- Рекомендуемое действие: {_inline(match['action'])}"))
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -84,6 +104,21 @@ def create_app(service: ProductService | None = None, *, start_worker: bool = Tr
             "code": "SERVICE_UNAVAILABLE", "message": "Сервис временно недоступен", "details": None,
         }})
 
+    @app.get("/profile")
+    def profile() -> ProfileResponse:
+        return ProfileResponse.from_snapshot(service.profile_snapshot)
+
+    @app.put("/profile")
+    def update_profile(data: ProfileUpdate) -> ProfileResponse:
+        if not data.version:
+            raise problem(409, "PROFILE_CONFLICT", "Сначала загрузите актуальную версию профиля.")
+        updated = CompanyProfile.model_validate(data.model_dump(exclude={"version"}))
+        try:
+            snapshot = service.update_profile(updated, data.version)
+        except ProfileConflict as exc:
+            raise problem(409, "PROFILE_CONFLICT", "Профиль изменился. Загрузите актуальную версию.") from exc
+        return ProfileResponse.from_snapshot(snapshot)
+
     @app.get("/publications")
     def list_publications(
         start: date | None = Query(None, alias="from"),
@@ -122,25 +157,28 @@ def create_app(service: ProductService | None = None, *, start_worker: bool = Tr
             raise problem(404, "ANALYSIS_NOT_FOUND", "Анализ для указанной версии не найден")
         return card
 
-    def retry_target(id: int):
+    def retry_target(id: int, revision: int | None = None, regulation_version: str | None = None):
         pub = service.publications.get_publication(id)
         if not pub or not pub.latest_revision:
             raise problem(404, "PUBLICATION_NOT_FOUND", "Публикация не найдена")
         version = service.regulations.get_active_version()
         if not version:
             raise problem(409, "NO_REGULATION", "Загрузите регламент")
+        if (revision is not None and revision != pub.latest_revision.revision) or (
+                regulation_version is not None and regulation_version != version.version):
+            raise problem(409, "STALE_REVISION", "Откройте актуальную карточку")
         return pub.latest_revision.id, service.config_key(version)
 
     @app.get("/publications/{id}/attempts")
-    def attempts(id: int):
-        return service.repo.history(*retry_target(id))
+    def attempts(id: int, revision: int | None = None, regulation_version: str | None = None):
+        return service.repo.history(*retry_target(id, revision, regulation_version))
 
     @app.post("/publications/{id}/retry", status_code=202)
-    def retry(id: int, revision: int = Query(ge=1)):
+    def retry(id: int, revision: int = Query(ge=1), regulation_version: str | None = None):
         if not service.analysis_lock.acquire(blocking=False):
             raise problem(409, "BUSY", "Идёт обработка публикаций. Повторите позже.")
         try:
-            rev_id, key = retry_target(id)
+            rev_id, key = retry_target(id, revision, regulation_version)
             pub = service.publications.get_publication(id)
             if not pub or pub.latest_revision.id != rev_id or pub.latest_revision.revision != revision:
                 raise problem(409, "STALE_REVISION", "Откройте последнюю редакцию")

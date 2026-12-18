@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen, Download } from 'lucide-react';
+import AnalysisAttempts from '../components/AnalysisAttempts';
 import { usePublication } from '../hooks/usePublications';
 import MatchItem from '../components/MatchItem';
 import Badge from '../components/Badge';
@@ -13,7 +14,7 @@ type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const [params] = useSearchParams();
-  const { publication, loading, error } = usePublication(id, params.get('revision') ?? undefined, params.get('regulation_version') ?? undefined);
+  const { publication, loading, error, refresh } = usePublication(id, params.get('revision') ?? undefined, params.get('regulation_version') ?? undefined);
 
   // Автоскролл вверх при открытии/смене публикации
   useEffect(() => {
@@ -132,6 +133,9 @@ export default function DetailPage() {
         </a>
       </div>
 
+      {!isDemo() && publication.regulation_version && (
+        <AnalysisAttempts publication={publication} refresh={refresh} />
+      )}
       {publication.topic && <p className="glass-card mb-3">Тема: {publication.topic}</p>}
       {publication.reason && <p className="glass-card mb-3">Причина решения: {publication.reason}</p>}
       {/* Резюме */}

@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Navigate, Routes, Route } from 'react-router-dom';
+import ProfilePage from './pages/ProfilePage';
 import FeedPage from './pages/FeedPage';
 import DetailPage from './pages/DetailPage';
 import RegulationsPage from './pages/RegulationsPage';
@@ -21,6 +22,7 @@ function App() {
       <Routes>
         <Route path="/" element={<FeedPage />} />
         <Route path="/publication/:id" element={<DetailPage />} />
+        <Route path="/profile" element={isDemo() ? <Navigate to="/" replace /> : <ProfilePage />} />
         <Route path="/monitoring" element={<MonitoringPage />} />
         <Route path="/regulations" element={<RegulationsPage regulations={regulations} />} />
       </Routes>
