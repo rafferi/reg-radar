@@ -1,0 +1,78 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reg_radar}
+      POSTGRES_USER: ${POSTGRES_USER:-radar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar_local_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radar} -d ${POSTGRES_DB:-reg_radar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar_local_password}@postgres:5432/${POSTGRES_DB:-reg_radar}
+      RADAR_DATA_DIR: /app/data/local
+      RADAR_RAW_DIR: /app/data/local/raw
+      RADAR_LOCK_DIR: /app/data/local/locks
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+    volumes:
+      # Общий том сохраняет индекс Chroma, модели ONNX и оригиналы HTML/PDF между перезапусками
+      - radar_data:/app/data/local
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["uvicorn", "radar.monitoring.app:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar_local_password}@postgres:5432/${POSTGRES_DB:-reg_radar}
+      RADAR_DATA_DIR: /app/data/local
+      RADAR_RAW_DIR: /app/data/local/raw
+      RADAR_LOCK_DIR: /app/data/local/locks
+      PARSER_INTERVAL: ${PARSER_INTERVAL:-3600}
+      PARSER_TIMEOUT: ${PARSER_TIMEOUT:-30}
+      RADAR_TIMEZONE: ${RADAR_TIMEZONE:-Europe/Moscow}
+    volumes:
+      - radar_data:/app/data/local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["python", "-m", "radar.scheduler", "--run-immediately"]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+
+volumes:
+  postgres_data:
+  radar_data:

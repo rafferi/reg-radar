@@ -19,6 +19,16 @@ from radar.ingest.parser import (
     normalize_text,
     parse_publication_date,
 )
+from radar.ingest.pravo import (
+    DEFAULT_PRAVO_BASE_URL,
+    DEFAULT_PRAVO_LIST_URL,
+    PravoAdapter,
+    build_pravo_document_url,
+    build_pravo_external_id,
+    extract_eo_number,
+    parse_pravo_api_list,
+    parse_pravo_listing_html,
+)
 from radar.ingest.schemas import (
     ExtractionStatus,
     FetchedPublication,
@@ -35,6 +45,8 @@ from radar.ingest.storage import FileArtifactStore, PublicationRepository
 
 __all__ = [
     "DEFAULT_CBR_SECTION_URL",
+    "DEFAULT_PRAVO_BASE_URL",
+    "DEFAULT_PRAVO_LIST_URL",
     "CbrAdapter",
     "ExtractionStatus",
     "FetchedPublication",
@@ -45,6 +57,7 @@ __all__ = [
     "IngestRunReport",
     "IngestService",
     "PdfExtractionError",
+    "PravoAdapter",
     "PublicationLink",
     "PublicationRecord",
     "PublicationRepository",
@@ -53,8 +66,11 @@ __all__ = [
     "SourceAdapter",
     "SourceFetchError",
     "build_cbr_external_id",
+    "build_pravo_document_url",
+    "build_pravo_external_id",
     "canonicalize_url",
     "compute_content_hash",
+    "extract_eo_number",
     "extract_official_publication_date",
     "extract_text_from_html",
     "extract_text_from_pdf",
@@ -62,5 +78,7 @@ __all__ = [
     "normalize_text",
     "parse_cbr_listing_html",
     "parse_cbr_rss",
+    "parse_pravo_api_list",
+    "parse_pravo_listing_html",
     "parse_publication_date",
 ]
