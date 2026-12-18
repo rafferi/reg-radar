@@ -292,7 +292,7 @@ class GigaChatEmbedder:
         scope: str | None = None,
         model: str | None = None,
         ca_bundle_file: str | None = None,
-        verify_ssl_certs: bool = False,
+        verify_ssl_certs: bool = True,
         timeout: float = 30.0,
         batch_size: int = 32,
         client: Any | None = None,
