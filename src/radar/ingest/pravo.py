@@ -16,7 +16,7 @@ import json
 import re
 from datetime import UTC, date, datetime
 from typing import Any, Self
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 import httpx
 from bs4 import BeautifulSoup
@@ -259,30 +259,93 @@ class PravoAdapter:
         until: date | None = None,
         limit: int | None = None,
     ) -> list[PublicationLink]:
-        """Получить список публикаций с `publication.pravo.gov.ru` (JSON API или HTML-список)."""
-        response = self._get(self._section_url)
-        content_type = response.headers.get("content-type", "").lower()
-        body = response.text
+        """Walk the official JSON pagination, not merely the first page."""
+        if since and until and since > until:
+            raise ValueError("since must not be later than until")
+        if limit is not None and limit <= 0:
+            raise ValueError("limit must be positive")
+        parts = urlsplit(self._section_url)
+        params = dict((k, v[-1]) for k, v in parse_qs(parts.query).items())
+        paged_api = parts.path.lower().rstrip("/") == "/api/documents"
+        if paged_api and (since or until):
+            if since and since == until:
+                params.update(PeriodType="day", Date=since.isoformat())
+            else:
+                params.pop("PeriodType", None)
+                params.pop("Date", None)
+                if since:
+                    params["PublishDateFrom"] = since.isoformat()
+                if until:
+                    params["PublishDateTo"] = until.isoformat()
+            params.update(Index="1", PageSize="100")
 
-        if "json" in content_type or body.lstrip().startswith("{"):
+        seen: dict[str, PublicationLink] = {}
+        expected: tuple[int, int] | None = None
+        index = int(params.get("Index", "1")) if paged_api else 1
+        first_index = index
+        for _ in range(100):
+            url = urlunsplit(parts._replace(query=urlencode(params))) if paged_api else self._section_url
+            response = self._get(url)
+            content_type = response.headers.get("content-type", "").lower()
+            body = response.text
+            if "json" not in content_type and not body.lstrip().startswith("{"):
+                if paged_api:
+                    raise SourceFetchError("Pravo API returned no JSON")
+                links = parse_pravo_listing_html(body, base_url=str(response.url))
+                if not links:
+                    raise SourceFetchError("Pravo HTML listing contained no recognizable documents")
+                return [link for link in links if not (
+                    since and link.published_on and link.published_on < since
+                    or until and link.published_on and link.published_on > until
+                )][:limit]
             try:
                 payload = response.json()
-            except (json.JSONDecodeError, ValueError) as exc:
-                raise SourceFetchError(f"Некорректный JSON от {self._section_url}: {exc}") from exc
+            except ValueError as exc:
+                raise SourceFetchError("Invalid Pravo JSON") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
+                raise SourceFetchError("Malformed Pravo listing")
+            rows = payload["items"]
             links = parse_pravo_api_list(payload, base_url=self._base_url)
-        else:
-            links = parse_pravo_listing_html(body, base_url=str(response.url))
-
-        filtered: list[PublicationLink] = []
-        for link in links:
-            if since is not None and link.published_on is not None and link.published_on < since:
-                continue
-            if until is not None and link.published_on is not None and link.published_on > until:
-                continue
-            filtered.append(link)
-            if limit is not None and len(filtered) >= limit:
-                break
-        return filtered
+            if len(links) != len(rows):
+                raise SourceFetchError("Malformed or duplicate Pravo listing entries")
+            keys = ("itemsTotalCount", "pagesTotalCount", "currentPage")
+            counts = tuple(payload.get(k) for k in keys)
+            if all(value is None for value in counts):
+                # Backward-compatible single-page responses, but never assume a
+                # bounded monitoring window is complete without page metadata.
+                if since or until or expected is not None:
+                    raise SourceFetchError("Missing Pravo pagination metadata")
+                if len(rows) >= int(params.get("PageSize", "30")) and (limit is None or limit > len(rows)):
+                    raise SourceFetchError("Pravo listing may have additional pages")
+                return links[:limit]
+            if not all(type(value) is int and value >= 0 for value in counts):
+                raise SourceFetchError("Malformed Pravo pagination metadata")
+            total, pages, current = counts
+            if not rows and total == 0 and index == first_index == 1 and pages <= 1 and current <= 1:
+                return []
+            if current != index or not (index <= pages <= 100) or not rows:
+                raise SourceFetchError("Incomplete Pravo page traversal")
+            if expected is not None and expected != (total, pages):
+                raise SourceFetchError("Pravo listing changed during traversal")
+            expected = (total, pages)
+            for link in links:
+                if link.external_id in seen:
+                    raise SourceFetchError("Duplicate publication across Pravo pages")
+                if (since or until) and (link.published_on is None
+                        or since and link.published_on < since or until and link.published_on > until):
+                    raise SourceFetchError("Pravo publication outside the requested window")
+                seen[link.external_id] = link
+            if limit is not None and len(seen) >= limit:
+                return list(seen.values())[:limit]
+            if index == pages:
+                if first_index == 1 and len(seen) != total:
+                    raise SourceFetchError("Pravo total count does not match the collected pages")
+                return list(seen.values())
+            if not paged_api:
+                raise SourceFetchError("Cannot navigate Pravo pagination from this URL")
+            index += 1
+            params["Index"] = str(index)
+        raise SourceFetchError("Pravo listing exceeded safe page limit")
 
     def fetch_publication(
         self,

@@ -231,7 +231,7 @@ def build_service(settings: Settings) -> ProductService:
         },
         artifact_store=FileArtifactStore(settings.radar_raw_dir or data / "raw"),
         lock_dir=Path(os.getenv("RADAR_LOCK_DIR", str(data / "locks"))),
-        limit_per_source=10,
+        limit_per_source=None,
     )
     return ProductService(publications=pub, monitoring=mon, regulations=store, analyzer=analyzer,
                           profile=profile, collect=scheduler.run_active_sources_once,

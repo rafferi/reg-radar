@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -71,6 +71,13 @@ class IngestRunORM(Base):
     unchanged_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SourceWindowORM(Base):
+    """Persist the start of the next full source scan, including failed first runs."""
+    __tablename__ = "source_collection_windows"
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    next_since: Mapped[str] = mapped_column(String(10), nullable=False)
 
 
 class ServiceSettingsORM(Base):
@@ -263,6 +270,23 @@ class MonitoringRepository:
             session.commit()
             session.refresh(orm)
             return _to_run_record(orm)
+
+    def collection_window_start(self, source: str, initial: date) -> date:
+        with self._session_factory() as session:
+            row = session.get(SourceWindowORM, source)
+            if row is None:
+                row = SourceWindowORM(source=source, next_since=initial.isoformat())
+                session.add(row)
+                session.commit()
+            return date.fromisoformat(row.next_since)
+
+    def advance_collection_window(self, source: str, next_since: date) -> None:
+        with self._session_factory() as session:
+            row = session.get(SourceWindowORM, source)
+            if row is None:
+                raise KeyError(source)
+            row.next_since = max(row.next_since, next_since.isoformat())
+            session.commit()
 
     def list_runs(self, *, source: str | None = None, limit: int = 50) -> list[IngestRunRecord]:
         """Вернуть последние записи журнала запусков (от новых к старым)."""
