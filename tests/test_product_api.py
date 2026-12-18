@@ -256,3 +256,27 @@ def test_save_rechecks_evidence(fixture, field):
     service.repo.save(rev.id, "forged", version, result.model_copy(update={"matches": (forged,)}), notify=False)
     saved = service.repo.get(rev.id, config_key="forged")[0]
     assert saved.decision == "needs_review" and not saved.matches and not saved.summary
+
+
+def test_profile_changes_current_analysis_and_preserves_history(fixture):
+    from radar.product.profiles import ProfileRepository
+
+    service, client, llm = fixture
+    upload(client)
+    pub = add_publication(service.publications)
+    url = f"/publications/{pub.id}"
+    service.process_pending()
+    current = client.get("/profile").json()
+    edited = {**current, "work_areas": ["Платежи"], "name": "Новый профиль"}
+    assert client.put("/profile", json={**edited, "work_areas": []}).status_code == 422
+    saved = client.put("/profile", json=edited).json()
+    assert saved["version"] != current["version"]
+    assert ProfileRepository(service.publications.engine).get().version == saved["version"]
+    assert client.put("/profile", json={**edited, "name": "Конфликт"}).status_code == 409
+    assert client.get(url + "?revision=1&regulation_version=v1").json()["processing_status"] == "pending"
+    assert client.get(url + "/attempts").json() == []
+    assert client.get(url + "/attempts?revision=2").status_code == 409
+    assert client.post(url + "/retry?revision=1&regulation_version=old").status_code == 409
+    service.process_pending()
+    assert client.put("/profile", json=saved).json() == saved
+    assert service.process_pending() == 0 and llm.calls == 2

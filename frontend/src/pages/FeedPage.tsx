@@ -153,6 +153,7 @@ export default function FeedPage() {
                 Регламент
               </Link>
 
+              {!isDemo() && <Link to="/profile" className="glass-button-secondary text-sm">Профиль компании</Link>}
               <Link to="/monitoring" className="glass-button-secondary text-sm">Настройки и уведомления</Link>
               {sourceError && <p role="alert" className="text-error text-sm">Источники: {sourceError}</p>}
               {sources.length > 0 && (

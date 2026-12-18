@@ -22,6 +22,7 @@ from radar.ingest.storage import FileArtifactStore, PublicationRepository
 from radar.monitoring.scheduler import RadarScheduler
 from radar.monitoring.storage import MonitoringRepository
 from radar.product.gigachat import create_llm
+from radar.product.profiles import ProfileRepository, ProfileSnapshot
 from radar.product.storage import ProductRepository
 from radar.regulation.embeddings import LocalOnnxEmbedder
 from radar.regulation.schemas import RegulationVersion
@@ -49,7 +50,9 @@ class ProductService:
         self.monitoring = monitoring
         self.regulations = regulations
         self.analyzer = analyzer
-        self.profile = profile
+        self.profiles = ProfileRepository(publications.engine)
+        self.profile_lock = threading.RLock()
+        self.profile_snapshot = self.profiles.get() or self.profiles.save(profile)
         self.collect = collect
         self.model_name = model_name
         self.prompt_version = prompt_version
@@ -63,11 +66,23 @@ class ProductService:
         self.job_lock = threading.Lock()
         self.thread: threading.Thread | None = None
 
-    def config_key(self, version: RegulationVersion) -> str:
+    @property
+    def profile(self) -> CompanyProfile:
+        return self.profile_snapshot.profile
+
+    def update_profile(self, profile: CompanyProfile, expected: str) -> ProfileSnapshot:
+        with self.profile_lock:
+            snapshot = self.profiles.save(profile, expected_version=expected)
+            self.profile_snapshot = snapshot
+            self.wake.set()
+            return snapshot
+
+    def config_key(self, version: RegulationVersion, snapshot: CompanyProfile | None = None) -> str:
         prompt = self.analyzer.prompt_version if self.analyzer else self.prompt_version
         # Keep the original v1 key for existing profiles without work_areas.
-        profile = self.profile.model_dump_json(
-            exclude={"work_areas"} if not self.profile.work_areas else None
+        snapshot = snapshot or self.profile
+        profile = snapshot.model_dump_json(
+            exclude={"work_areas"} if not snapshot.work_areas else None
         )
         raw = "|".join((profile, version.version, version.content_hash,
                         version.embedding_model, self.model_name, prompt))
@@ -103,10 +118,13 @@ class ProductService:
         version = self.regulations.get_active_version()
         if version is None:
             return 0
-        key = self.config_key(version)
+        profile = self.profile
+        key = self.config_key(version, profile)
         count = 0
         for pub in self.publications.list_publications():
             for rev in pub.revisions:
+                if self.profile != profile:
+                    return count
                 if rev != pub.latest_revision:
                     historical = self.repo.get(rev.id)
                     if historical and historical[0].processing_status == "completed":
@@ -133,7 +151,7 @@ class ProductService:
                     continue
                 else:
                     try:
-                        result = self.analyzer.analyze(self.input_for(pub, rev), profile=self.profile,
+                        result = self.analyzer.analyze(self.input_for(pub, rev), profile=profile,
                                                        regulation_version=version.version)
                         # Cache tracks the requested configuration even when classification
                         # ends before RAG. Never attach matches from another version.
@@ -155,12 +173,12 @@ class ProductService:
 
     def card(self, pub: PublicationRecord, rev: RevisionRecord,
              *, version: str | None = None) -> dict | None:
-        if version is not None:
+        active = self.regulations.get_active_version()
+        if version is not None and (not active or version != active.version or pub.latest_revision != rev):
             stored = self.repo.get(rev.id, version=version)
             if stored is None:
                 return None
         else:
-            active = self.regulations.get_active_version()
             stored = self.repo.get(rev.id, config_key=self.config_key(active)) if active else None
             # Preserve previous analyses when a user opens an older revision.
             if stored is None and pub.latest_revision != rev:
@@ -242,7 +260,10 @@ def build_service(settings: Settings) -> ProductService:
                                   cache_dir=settings.radar_models_dir or data / "models"),
         persist_dir=data / "regulations",
     )
-    profile = CompanyProfile.model_validate_json(settings.radar_company_profile.read_text(encoding="utf-8"))
+    saved = ProfileRepository(pub.engine).get()
+    profile = saved.profile if saved else CompanyProfile.model_validate_json(
+        settings.radar_company_profile.read_text(encoding="utf-8-sig")
+    )
     ca_bundle = settings.cbr_ca_bundle or True
     scheduler = RadarScheduler(
         publication_repository=pub, monitoring_repository=mon,
