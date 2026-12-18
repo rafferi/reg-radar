@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+from radar.core.config import Settings
+
 from collections.abc import Sequence
 import hashlib
 import math
@@ -83,8 +85,9 @@ class LocalOnnxEmbedder:
         if batch_size <= 0:
             raise ValueError("batch_size должен быть положительным целым числом.")
 
-        self._repo_id = (repo_id or os.getenv("RADAR_ONNX_MODEL") or DEFAULT_ONNX_REPO_ID).strip()
-        env_revision = (os.getenv("RADAR_ONNX_REVISION") or "").strip() or None
+        settings = Settings()
+        self._repo_id = (repo_id or settings.radar_onnx_model or DEFAULT_ONNX_REPO_ID).strip()
+        env_revision = (settings.radar_onnx_revision or "").strip() or None
         if revision is not None:
             raw_revision = revision.strip()
         elif env_revision is not None:
@@ -133,11 +136,11 @@ class LocalOnnxEmbedder:
         if cache_dir is not None:
             self._cache_dir = Path(cache_dir)
         else:
-            env_models_dir = os.getenv("RADAR_MODELS_DIR")
+            env_models_dir = settings.radar_models_dir
             if env_models_dir:
                 self._cache_dir = Path(env_models_dir)
             else:
-                data_dir = Path(os.getenv("RADAR_DATA_DIR", "data/local"))
+                data_dir = settings.radar_data_dir
                 self._cache_dir = data_dir / "models"
 
         # Ленивая загрузка: модель и токенизатор загружаются при первом реальном вызове,
@@ -294,10 +297,11 @@ class GigaChatEmbedder:
         batch_size: int = 32,
         client: Any | None = None,
     ) -> None:
-        self._credentials = credentials if credentials is not None else os.getenv("GIGACHAT_CREDENTIALS")
-        self._scope = scope or os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
-        self._model = model or os.getenv("GIGACHAT_EMBEDDING_MODEL", "Embeddings")
-        env_ca = os.getenv("GIGACHAT_CA_BUNDLE_FILE") or None
+        settings = Settings()
+        self._credentials = credentials if credentials is not None else settings.credentials
+        self._scope = scope or settings.gigachat_scope
+        self._model = model or settings.gigachat_embedding_model
+        env_ca = settings.gigachat_ca_bundle_file or None
         self._ca_bundle_file = ca_bundle_file if ca_bundle_file is not None else env_ca
         self._verify_ssl_certs = verify_ssl_certs
         self._timeout = timeout

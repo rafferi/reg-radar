@@ -17,6 +17,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from radar.core.config import Settings
+from radar.core.logging import configure_logging, operation
 from radar.ingest.base import SourceAdapter
 from radar.ingest.cbr import DEFAULT_CBR_SECTION_URL, CbrAdapter
 from radar.ingest.pravo import DEFAULT_PRAVO_LIST_URL, PravoAdapter
@@ -44,7 +46,7 @@ def publication_to_analysis_input_dict(record: PublicationRecord) -> dict[str, A
     }
 
 
-def _build_parser() -> argparse.ArgumentParser:
+def _build_parser(settings: Settings) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m radar.ingest",
         description="Сбор публикаций Банка России (cbr.ru) и pravo.gov.ru с сохранением редакций в БД.",
@@ -84,17 +86,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--db-url",
-        default=os.getenv("DATABASE_URL", "sqlite:///data/local/reg_radar.db"),
+        default=settings.database_url.get_secret_value(),
         help="SQLAlchemy URL базы данных (PostgreSQL или SQLite).",
     )
     parser.add_argument(
         "--raw-dir",
-        default=os.getenv("RADAR_RAW_DIR", "data/local/raw"),
+        default=str(settings.radar_raw_dir or settings.radar_data_dir / "raw"),
         help="Папка для сохранения оригиналов (HTML/PDF).",
     )
     parser.add_argument(
         "--ca-bundle",
-        default=os.getenv("CBR_CA_BUNDLE") or None,
+        default=settings.cbr_ca_bundle or None,
         help="Путь к сертификату CA (например, корневому сертификату Минцифры РФ).",
     )
     parser.add_argument(
@@ -127,9 +129,15 @@ def _create_adapter(
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    settings = Settings()
+    args = _build_parser(settings).parse_args(argv)
+    configure_logging(settings)
+    with operation("ingest"):
+        return _run(args, settings)
+
+
+def _run(args: argparse.Namespace, settings: Settings) -> int:
     ca_bundle: str | bool = args.ca_bundle if args.ca_bundle else True
-    timeout_seconds = float(os.getenv("PARSER_TIMEOUT", "30"))
 
     repository = PublicationRepository(args.db_url)
     repository.init_db()
@@ -138,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         source=args.source,
         section_url=args.section_url,
         ca_bundle=ca_bundle,
-        timeout_seconds=timeout_seconds,
+        timeout_seconds=settings.parser_timeout,
     )
 
     try:

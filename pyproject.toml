@@ -9,13 +9,15 @@ description = "Регуляторный радар — интеллектуал�
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "pydantic-settings>=2.7,<3",
     "pydantic>=2.7,<3.0",
     "chromadb>=0.5",
     "gigachat>=0.1.35",
     "langgraph>=1.0",
     "numpy>=1.26",
     "onnxruntime>=1.18",
-    "tokenizers>=0.19",
+    # LocalOnnxEmbedder uses enable_truncation and enable_padding from 0.x.
+    "tokenizers>=0.19,<1",
     "huggingface-hub>=0.23",
     "httpx>=0.25",
     "beautifulsoup4>=4.12",
@@ -29,6 +31,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "PyYAML>=6,<7",
+    "jsonschema>=4,<5",
     "pytest>=8.0",
 ]
 postgres = [
