@@ -291,7 +291,7 @@ def test_scheduler_error_isolation_lock_protection_and_reschedule(tmp_path: Path
 
     try:
         # 1. Изоляция сбоев: pravo падает, но cbr успешно завершается и запускает callback
-        results = scheduler.run_active_sources_once()
+        results = scheduler.run_active_sources_once(since=date(2026, 12, 17), until=date(2026, 12, 17))
         by_src = {res.source: res for res in results}
         assert by_src["cbr"].run is not None and by_src["cbr"].run.status == "completed"
         assert by_src["pravo"].run is not None and by_src["pravo"].run.status == "failed"

@@ -45,8 +45,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--limit",
         type=int,
-        default=10,
-        help="Максимум публикаций за один обход каждого источника (по умолчанию: 10).",
+        default=None,
+        help="Ограниченный диагностический обход; без параметра собирается полное окно.",
     )
     parser.add_argument(
         "--once",
@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
     args = _build_parser().parse_args(argv)
+    if args.limit is not None and args.limit <= 0:
+        raise SystemExit("--limit must be positive")
     timeout = float(os.getenv("PARSER_TIMEOUT", "30"))
     ca_bundle_raw = os.getenv("CBR_CA_BUNDLE", "").strip()
     ca_bundle: str | bool = ca_bundle_raw if ca_bundle_raw else True
@@ -99,10 +101,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.once:
         try:
-            scheduler.run_active_sources_once(limit=args.limit)
+            results = scheduler.run_active_sources_once(limit=args.limit)
+            return 0 if results and all(not r.error and not r.skipped_due_to_lock for r in results) else 1
         finally:
             pub_repo.close()
-        return 0
 
     stop_requested = False
 

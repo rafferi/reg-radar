@@ -16,7 +16,7 @@ import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -112,7 +112,7 @@ class RadarScheduler:
         adapter_factories: Mapping[str, AdapterFactory],
         artifact_store: FileArtifactStore | None = None,
         lock_dir: str | Path | None = None,
-        limit_per_source: int | None = 20,
+        limit_per_source: int | None = None,
         on_revision_saved: RevisionCallback | None = None,
     ) -> None:
         self._pub_repo = publication_repository
@@ -166,12 +166,17 @@ class RadarScheduler:
                     logger.info("Пропуск запуска источника '%s': активна межпроцессная блокировка.", source_code)
                     return SourceExecutionResult(source=source_code, run=None, skipped_due_to_lock=True)
 
-                adapter = factory()
-                source_name = getattr(adapter, "source_name", KNOWN_SOURCES.get(source_code, source_code))
-                run = self._mon_repo.start_run(source=source_code, source_name=source_name)
+                run = self._mon_repo.start_run(source=source_code, source_name=KNOWN_SOURCES.get(source_code, source_code))
                 resolved_limit = limit if limit is not None else self._limit_per_source
-
+                automatic_window = since is None and until is None and resolved_limit is None
+                adapter = None
                 try:
+                    if automatic_window:
+                        # Official source dates are Moscow calendar dates, not browser dates.
+                        until = datetime.now(ZoneInfo("Europe/Moscow")).date()
+                        since = self._mon_repo.collection_window_start(source_code, until - timedelta(days=1))
+                        logger.info("Source %s collection window: %s .. %s", source_code, since, until)
+                    adapter = factory()
                     service = IngestService(
                         adapter=adapter,
                         repository=self._pub_repo,
@@ -190,7 +195,10 @@ class RadarScheduler:
                 finally:
                     close_fn = getattr(adapter, "close", None)
                     if callable(close_fn):
-                        close_fn()
+                        try:
+                            close_fn()
+                        except Exception:
+                            logger.warning("Source client close failed: %s", source_code)
 
                 # Передаём новые и обновлённые редакции в хук анализа/уведомлений (если подключён)
                 if self._on_revision_saved is not None:
@@ -208,10 +216,13 @@ class RadarScheduler:
                                     )
 
                 first_error = next((item.error for item in report.items if item.outcome == "error" and item.error), None)
-                all_failed = report.total_seen > 0 and report.error_count == report.total_seen
+                incomplete = report.error_count > 0
+                if automatic_window and not incomplete:
+                    # Keep a one-day overlap for revisions and late publications.
+                    self._mon_repo.advance_collection_window(source_code, until - timedelta(days=1))
                 finished = self._mon_repo.finish_run(
                     run.id,
-                    status="failed" if all_failed else "completed",
+                    status="failed" if incomplete else "completed",
                     documents_found=report.total_seen,
                     created_count=report.created_count,
                     new_revision_count=report.new_revision_count,
@@ -231,7 +242,7 @@ class RadarScheduler:
                     source=source_code,
                     run=finished,
                     report=report,
-                    error=first_error if all_failed else None,
+                    error=first_error if incomplete else None,
                 )
         finally:
             thread_lock.release()

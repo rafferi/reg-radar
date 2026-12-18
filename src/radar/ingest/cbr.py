@@ -316,26 +316,46 @@ class CbrAdapter:
         until: date | None = None,
         limit: int | None = None,
     ) -> list[PublicationLink]:
-        """Обойти раздел Банка России (HTML или RSS) и вернуть ссылки за указанный интервал."""
-        response = self._get(self._section_url)
-        content_type = response.headers.get("content-type", "").lower()
-        body = response.text
-
-        if "xml" in content_type or body.lstrip().startswith("<?xml") or "<rss" in body[:200].lower():
-            links = parse_cbr_rss(body, base_url=str(response.url))
-        else:
-            links = parse_cbr_listing_html(body, base_url=str(response.url))
-
-        filtered: list[PublicationLink] = []
-        for link in links:
-            if since is not None and link.published_on is not None and link.published_on < since:
-                continue
-            if until is not None and link.published_on is not None and link.published_on > until:
-                continue
-            filtered.append(link)
-            if limit is not None and len(filtered) >= limit:
-                break
-        return filtered
+        """Follow explicit same-origin next-page links and deduplicate documents."""
+        if since and until and since > until:
+            raise ValueError("since must not be later than until")
+        if limit is not None and limit <= 0:
+            raise ValueError("limit must be positive")
+        next_url = self._section_url
+        visited: set[str] = set()
+        seen: dict[str, PublicationLink] = {}
+        for _ in range(100):
+            key = canonicalize_url(next_url)
+            if key in visited:
+                raise SourceFetchError("CBR pagination loop")
+            visited.add(key)
+            response = self._get(next_url)
+            content_type = response.headers.get("content-type", "").lower()
+            body = response.text
+            page_url = str(response.url)
+            rss = "xml" in content_type or body.lstrip().startswith("<?xml") or "<rss" in body[:200].lower()
+            links = parse_cbr_rss(body, base_url=page_url) if rss else parse_cbr_listing_html(body, base_url=page_url)
+            if not links and not rss:
+                raise SourceFetchError("CBR listing contained no recognizable documents")
+            for link in links:
+                if since and link.published_on and link.published_on < since:
+                    continue
+                if until and link.published_on and link.published_on > until:
+                    continue
+                seen.setdefault(link.external_id or link.url, link)
+            if limit is not None and len(seen) >= limit:
+                return list(seen.values())[:limit]
+            if rss:
+                return list(seen.values())
+            soup = BeautifulSoup(body, "html.parser")
+            next_link = soup.select_one('a[rel~="next"][href], link[rel~="next"][href]')
+            if next_link is None:
+                return list(seen.values())
+            next_url = canonicalize_url(str(next_link["href"]), base_url=page_url)
+            current, target = urlsplit(page_url), urlsplit(next_url)
+            if target.scheme != current.scheme or target.netloc != current.netloc:
+                raise SourceFetchError("CBR pagination points outside the source")
+        raise SourceFetchError("CBR listing exceeded safe page limit")
 
     def fetch_publication(
         self,
