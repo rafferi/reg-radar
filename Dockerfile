@@ -13,6 +13,7 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY examples/company-profile.json ./examples/company-profile.json
 
 # Устанавливаем проект с поддержкой PostgreSQL (psycopg)
 RUN python -m pip install --upgrade pip \

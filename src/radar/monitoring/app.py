@@ -1,7 +1,4 @@
-"""ASGI-точка входа для запуска API мониторинга через `uvicorn radar.monitoring.app:app`."""
+"""Unified product and monitoring ASGI application."""
+from radar.product.api import create_app
 
-from __future__ import annotations
-
-from radar.monitoring.router import create_monitoring_app
-
-app = create_monitoring_app()
+app = create_app()

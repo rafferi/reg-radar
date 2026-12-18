@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
+
+from radar.analysis.schemas import AnalysisResult
+from radar.ingest.storage import Base
+from radar.monitoring.storage import NotificationORM
+
+
+class SavedAnalysis(Base):
+    __tablename__ = "product_analyses"
+    __table_args__ = (UniqueConstraint("revision_id", "config_key", name="uq_analysis_revision_config"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision_id: Mapped[int] = mapped_column(ForeignKey("publication_revisions.id"), index=True)
+    version: Mapped[str] = mapped_column(String(255))
+    config_key: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[float] = mapped_column(Float)
+
+
+class CollectionJob(Base):
+    __tablename__ = "product_collection_jobs"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[float] = mapped_column(Float)
+
+
+def job_dict(row: CollectionJob) -> dict:
+    return {"job_id": row.id, "status": row.status, "error": row.error}
+
+
+class ProductRepository:
+    def __init__(self, engine: Engine):
+        self.sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        Base.metadata.create_all(engine)
+
+    def get(self, revision_id: int, *, config_key: str | None = None,
+            version: str | None = None) -> tuple[AnalysisResult, float] | None:
+        with self.sessions() as session:
+            query = select(SavedAnalysis).where(SavedAnalysis.revision_id == revision_id)
+            if config_key is not None:
+                query = query.where(SavedAnalysis.config_key == config_key)
+            if version is not None:
+                query = query.where(SavedAnalysis.version == version)
+            row = session.scalars(query.order_by(SavedAnalysis.updated_at.desc(), SavedAnalysis.id.desc())).first()
+            return (AnalysisResult.model_validate_json(row.payload), row.updated_at) if row else None
+
+    def save(self, revision_id: int, config_key: str, version: str,
+             result: AnalysisResult, *, notify: bool) -> None:
+        # One transaction: the visible result and its notification cannot diverge.
+        with self.sessions.begin() as session:
+            row = session.scalars(select(SavedAnalysis).where(
+                SavedAnalysis.revision_id == revision_id,
+                SavedAnalysis.config_key == config_key,
+            )).first()
+            if row is None:
+                row = SavedAnalysis(revision_id=revision_id, config_key=config_key, version=version)
+                session.add(row)
+            row.payload = result.model_dump_json()
+            row.updated_at = datetime.now(UTC).timestamp()
+            if notify and result.processing_status == "completed" and result.decision in ("relevant", "needs_review"):
+                existing = session.scalars(select(NotificationORM).where(
+                    NotificationORM.publication_id == result.publication_id,
+                    NotificationORM.revision == result.revision,
+                    NotificationORM.decision == result.decision,
+                )).first()
+                if existing is None:
+                    session.add(NotificationORM(
+                        publication_id=result.publication_id, revision=result.revision,
+                        title=result.title, decision=result.decision,
+                        reason=result.reason or result.summary or "Требуется внимание специалиста",
+                        created_at=datetime.now(UTC), read=False,
+                    ))
+
+    def recover_jobs(self) -> None:
+        with self.sessions.begin() as session:
+            session.execute(update(CollectionJob).where(CollectionJob.status == "running")
+                            .values(status="failed", error="Сбор прерван перезапуском API"))
+
+    def enqueue(self) -> dict:
+        with self.sessions.begin() as session:
+            active = session.scalars(select(CollectionJob).where(
+                CollectionJob.status.in_(("pending", "running"))
+            ).order_by(CollectionJob.created_at)).first()
+            if active is not None:
+                return job_dict(active)
+            row = CollectionJob(id=uuid4().hex, status="pending", error=None,
+                                created_at=datetime.now(UTC).timestamp())
+            session.add(row)
+            return job_dict(row)
+
+    def job(self, job_id: str) -> dict | None:
+        with self.sessions() as session:
+            row = session.get(CollectionJob, job_id)
+            return job_dict(row) if row else None
+
+    def claim(self) -> str | None:
+        with self.sessions.begin() as session:
+            row = session.scalars(select(CollectionJob).where(CollectionJob.status == "pending")
+                                  .order_by(CollectionJob.created_at)).first()
+            if row is None:
+                return None
+            result = session.execute(update(CollectionJob).where(
+                CollectionJob.id == row.id, CollectionJob.status == "pending"
+            ).values(status="running"))
+            return row.id if result.rowcount == 1 else None
+
+    def finish(self, job_id: str, error: str | None) -> None:
+        with self.sessions.begin() as session:
+            row = session.get(CollectionJob, job_id)
+            if row:
+                row.status = "failed" if error else "completed"
+                row.error = error

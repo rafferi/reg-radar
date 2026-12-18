@@ -1,6 +1,6 @@
 # Контракт интеграции · проект на ревью
 
-[OpenAPI 3.1](openapi.yaml) описывает целевые маршруты. Сервер в этом PR не реализован. Пути заданы относительно базового адреса API. Время передаём в ISO 8601 с часовым поясом, даты в YYYY-MM-DD.
+[OpenAPI 3.1](openapi.yaml) описывает целевые маршруты. Все маршруты реализованы в общем ASGI-приложении. См. [интеграцию и запуск](../PRODUCT_API.md). Пути заданы относительно базового адреса API. Время передаём в ISO 8601 с часовым поясом, даты в YYYY-MM-DD.
 
 ## Решения для совместного ревью
 
@@ -35,3 +35,4 @@ PATCH /settings принимает только изменяемые поля. �
 - На сервере вызывайте `publication_response(result, source=record.source, source_name=record.source_name)` из `radar.analysis.publication`. Передавайте запись той же публикации. Поле reason при сбое содержит безопасное сообщение.
 - В клиенте для входящих данных используйте `PublicationResponse` и `SourceResponse` из `frontend/src/types/publicationResponse.ts`. Типы существующих учебных экранов остаются отдельными. Проверяйте статус перед обращением к matches и наличие даты перед фильтрацией.
 - `python -m pytest tests/test_publication_contract.py` сверяет ответы с Python и OpenAPI. `npm run build` в frontend проверяет эти же примеры компилятором TypeScript. При обновлении cards.json синхронно обновите массив в publicationResponse.test.ts.
+
