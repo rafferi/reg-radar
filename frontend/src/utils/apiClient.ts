@@ -1,7 +1,7 @@
 import type { Publication, RegulationVersion, SourceStatus } from '../types/api';
 import type { PublicationResponse } from '../types/publicationResponse';
 
-export const API_BASE = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+export const API_BASE = (import.meta.env?.VITE_API_URL || import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 export const isDemo = () => sessionStorage.getItem('radar-mode') === 'demo';
 export const errorText = (error: unknown) => error instanceof Error ? error.message : 'Не удалось выполнить запрос';
 

@@ -31,6 +31,8 @@ export default function FeedPage() {
   };
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const filtered = publications.filter((p: Publication) => {
     const sourceMatch = sourceFilter === 'all' || p.source === sourceFilter;
@@ -40,7 +42,8 @@ export default function FeedPage() {
     } else if (statusFilter === 'checked') {
       statusMatch = p.decision === 'irrelevant';
     }
-    return sourceMatch && statusMatch;
+    const dateMatch = (!dateFrom || p.published_on >= dateFrom) && (!dateTo || p.published_on <= dateTo);
+    return sourceMatch && statusMatch && dateMatch;
   }).sort((a, b) => b.published_on.localeCompare(a.published_on));
 
   const sourceButtons: { value: SourceFilter; label: string }[] = [
@@ -212,6 +215,16 @@ export default function FeedPage() {
         {/* Кнопка скачивания сводки за период */}
         <div className="mb-6">
           <ReportButton publications={publications} />
+        </div>
+
+        {/* Фильтры по периоду */}
+        <div className="mb-4">
+          <p className="text-secondary uppercase tracking-wide" style={{ fontSize: '11px', marginBottom: '8px' }}>Период</p>
+          <div className="flex flex-wrap gap-2">
+            <input type="date" aria-label="С даты" value={dateFrom} onChange={e => setDateFrom(e.target.value)} className="glass-input" style={{ padding: '8px 12px', fontSize: '14px' }} />
+            <input type="date" aria-label="По дату" value={dateTo} onChange={e => setDateTo(e.target.value)} className="glass-input" style={{ padding: '8px 12px', fontSize: '14px' }} />
+            {(dateFrom || dateTo) && <button className="glass-button-secondary" onClick={() => { setDateFrom(''); setDateTo(''); }}>Сбросить</button>}
+          </div>
         </div>
 
         {/* Фильтры по источнику */}

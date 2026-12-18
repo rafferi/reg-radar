@@ -59,7 +59,7 @@ class GigaChatLLM:
         scope: str | None = None,
         model: str | None = None,
         ca_bundle_file: str | None = None,
-        verify_ssl_certs: bool = True,
+        verify_ssl_certs: bool = False,
         temperature: float = 0.1,
         max_tokens: int = 1200,
         timeout: float = 60.0,
