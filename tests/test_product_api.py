@@ -75,6 +75,61 @@ def upload(client, version="v1", markdown=MARKDOWN):
                        files={"file": ("regulation.md", markdown.encode(), "text/markdown")})
 
 
+@pytest.mark.parametrize("bad_ref", [False, True])
+def test_product_upgrade_preserves_history_and_resolves_references(fixture, bad_ref):
+    from hashlib import sha256
+
+    from radar.core.config import Settings
+
+    service, client, llm = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    active = service.regulations.get_active_version()
+    original = service.config_key(active)
+    legacy = "|".join((PROFILE.model_dump_json(exclude={"work_areas"}), active.version,
+                       active.content_hash, active.embedding_model, llm.model_name, "analysis-v1"))
+    assert original == sha256(legacy.encode()).hexdigest()
+    assert service.process_pending() == 1
+    rev = pub.latest_revision.id
+    old = service.repo.get(rev, config_key=original)[0]
+    assert old.prompt_version == "analysis-v1"
+
+    class ReferenceLLM(FakeLLM):
+        def map_clauses(self, *, user_prompt, **kwargs):
+            assert "[P1]" in user_prompt and "[R1]" in user_prompt
+            return MappingDraft(decision="relevant", summary="Изменена форма.", matches=(
+                ClauseMatch(clause_id="4.2", process="Отчётность",
+                            publication_quote="P999" if bad_ref else "P1", clause_quote="R1",
+                            action="Проверить новое поле формы при подготовке выгрузки."),
+            ))
+
+    settings = Settings(_env_file=None, radar_analysis_prompt="analysis-v22")
+    assert settings.radar_analysis_prompt == "analysis-v22"
+    model = ReferenceLLM()
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=model,
+                                       prompt_version=settings.radar_analysis_prompt)
+    current = service.config_key(active)
+    assert current != original
+    assert service.process_pending() == 1
+    card = client.get(f"/publications/{pub.id}").json()
+    assert card["processing_status"] == "completed", card
+    if bad_ref:
+        assert card["decision"] == "needs_review" and not card["matches"]
+    else:
+        assert card["matches"] and card["matches"][0]["publication_quote"] == QUOTE, card
+        assert card["matches"][0]["clause_quote"] in MARKDOWN
+    assert service.repo.get(rev, config_key=original)[0] == old
+    assert service.repo.get(rev, config_key=current)[0].prompt_version == "analysis-v22"
+    assert client.get("/publications").json() == [card]
+    assert service.process_pending() == 0 and llm.calls == model.calls == 1
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=model,
+                                       prompt_version="analysis-v22", top_k=2)
+    assert service.config_key(active) != current
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=llm)
+    assert service.config_key(active) == original
+    assert service.process_pending() == 0 and llm.calls == 1
+
+
 def test_end_to_end_contract(fixture):
     service, client, llm = fixture
     assert client.get("/health").status_code == 200

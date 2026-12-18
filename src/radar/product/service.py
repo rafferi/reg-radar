@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from radar.analysis.graph import AnalysisService
+from radar.analysis.graph import AnalysisService, default_analysis_policy
 from radar.analysis.llm import GigaChatLLM
 from radar.analysis.prompts import DEFAULT_PROMPT_VERSION
 from radar.analysis.publication import publication_response
@@ -43,7 +43,7 @@ class ProductService:
     def __init__(self, *, publications: PublicationRepository, monitoring: MonitoringRepository,
                  regulations: RegulationStore, analyzer: AnalysisService | None,
                  profile: CompanyProfile, collect: Callable, model_name: str,
-                 retry_seconds: float = 300):
+                 retry_seconds: float = 300, prompt_version: str = DEFAULT_PROMPT_VERSION):
         self.publications = publications
         self.monitoring = monitoring
         self.regulations = regulations
@@ -51,6 +51,8 @@ class ProductService:
         self.profile = profile
         self.collect = collect
         self.model_name = model_name
+        self.prompt_version = prompt_version
+        self._fallback_policy = default_analysis_policy(prompt_version) if analyzer is None else None
         self.retry_seconds = retry_seconds
         self.repo = ProductRepository(publications.engine)
         self.stop = threading.Event()
@@ -59,9 +61,17 @@ class ProductService:
         self.thread: threading.Thread | None = None
 
     def config_key(self, version: RegulationVersion) -> str:
-        prompt = self.analyzer.prompt_version if self.analyzer else DEFAULT_PROMPT_VERSION
-        raw = "|".join((self.profile.model_dump_json(), version.version, version.content_hash,
+        prompt = self.analyzer.prompt_version if self.analyzer else self.prompt_version
+        # Keep the original v1 key for existing profiles without work_areas.
+        profile = self.profile.model_dump_json(
+            exclude={"work_areas"} if not self.profile.work_areas else None
+        )
+        raw = "|".join((profile, version.version, version.content_hash,
                         version.embedding_model, self.model_name, prompt))
+        if prompt != DEFAULT_PROMPT_VERSION:
+            policy = self.analyzer.policy if self.analyzer else self._fallback_policy
+            assert policy is not None
+            raw += "|" + policy.model_dump_json()
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @staticmethod
@@ -78,7 +88,7 @@ class ProductService:
         return AnalysisResult(publication_id=str(pub.id), revision=rev.revision, title=rev.title,
                               source=pub.source_name, source_url=pub.canonical_url,
                               published_on=rev.published_on,
-                              prompt_version=self.analyzer.prompt_version if self.analyzer else DEFAULT_PROMPT_VERSION,
+                              prompt_version=self.analyzer.prompt_version if self.analyzer else self.prompt_version,
                               **kwargs)
 
     def process_pending(self, *, limit: int = 5) -> int:
@@ -217,7 +227,7 @@ def build_service(settings: Settings) -> ProductService:
     profile = CompanyProfile.model_validate_json(settings.radar_company_profile.read_text(encoding="utf-8"))
     analyzer = None
     if settings.credentials:
-        analyzer = AnalysisService(regulation_store=store, llm=GigaChatLLM(
+        analyzer = AnalysisService(regulation_store=store, prompt_version=settings.radar_analysis_prompt, llm=GigaChatLLM(
             credentials=settings.credentials, scope=settings.gigachat_scope,
             model=settings.gigachat_model, ca_bundle_file=settings.gigachat_ca_bundle_file))
     ca_bundle = settings.cbr_ca_bundle or True
@@ -235,4 +245,4 @@ def build_service(settings: Settings) -> ProductService:
     )
     return ProductService(publications=pub, monitoring=mon, regulations=store, analyzer=analyzer,
                           profile=profile, collect=scheduler.run_active_sources_once,
-                          model_name=settings.gigachat_model)
+                          model_name=settings.gigachat_model, prompt_version=settings.radar_analysis_prompt)

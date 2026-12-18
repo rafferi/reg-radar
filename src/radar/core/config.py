@@ -24,7 +24,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     gigachat_credentials: SecretStr | None = None
     gigachat_scope: str = "GIGACHAT_API_PERS"
-    gigachat_model: str = "GigaChat-2"
+    gigachat_model: str = "GigaChat-3-Ultra"
+    radar_analysis_prompt: Literal["analysis-v1", "analysis-v22"] = "analysis-v22"
     gigachat_embedding_model: str = "Embeddings"
     gigachat_ca_bundle_file: str | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
