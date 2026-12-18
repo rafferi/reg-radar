@@ -1,10 +1,11 @@
 import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, NavLink, useLocation } from 'react-router-dom';
-import { Radar, LayoutList, BookOpen, Settings2, ArrowLeftRight } from 'lucide-react';
+import { BrowserRouter, Routes, Route, NavLink, Navigate, useLocation } from 'react-router-dom';
+import { Radar, LayoutList, BookOpen, Settings2, ArrowLeftRight, Building2 } from 'lucide-react';
 import FeedPage from './pages/FeedPage';
 import DetailPage from './pages/DetailPage';
 import RegulationsPage from './pages/RegulationsPage';
 import MonitoringPage from './pages/MonitoringPage';
+import ProfilePage from './pages/ProfilePage';
 import { isDemo } from './utils/apiClient';
 import { useRegulations } from './hooks/useRegulations';
 
@@ -27,6 +28,7 @@ function Workspace() {
           <span className="nav-label">Рабочая область</span>
           <NavLink to="/" end className={({isActive}) => 'nav-link' + (isActive || document ? ' selected' : '')}><LayoutList/>Публикации</NavLink>
           <NavLink to="/regulations" className={({isActive}) => 'nav-link' + (isActive ? ' selected' : '')}><BookOpen/>Регламенты</NavLink>
+          {!demo && <NavLink to="/profile" className={({isActive}) => 'nav-link' + (isActive ? ' selected' : '')}><Building2/>Профиль компании</NavLink>}
           <NavLink to="/monitoring" className={({isActive}) => 'nav-link' + (isActive ? ' selected' : '')}><Settings2/>Настройки и уведомления</NavLink>
         </nav>
         <div className="sidebar-footer">
@@ -39,10 +41,11 @@ function Workspace() {
         </div>
       </aside>
       <div className="workspace-main">
-        <div className="topbar"><span>Регуляторный мониторинг</span><span className="topbar-divider">/</span><span className="topbar-current">{document ? 'Карточка публикации' : pathname === '/regulations' ? 'Регламенты' : pathname === '/monitoring' ? 'Настройки' : 'Публикации'}</span></div>
+        <div className="topbar"><span>Регуляторный мониторинг</span><span className="topbar-divider">/</span><span className="topbar-current">{document ? 'Карточка публикации' : pathname === '/regulations' ? 'Регламенты' : pathname === '/profile' ? 'Профиль компании' : pathname === '/monitoring' ? 'Настройки' : 'Публикации'}</span></div>
         <Routes>
           <Route path="/" element={<FeedPage />} />
           <Route path="/publication/:id" element={<DetailPage />} />
+          <Route path="/profile" element={demo ? <Navigate to="/" replace/> : <ProfilePage/>} />
           <Route path="/monitoring" element={<MonitoringPage />} />
           <Route path="/regulations" element={<RegulationsPage regulations={regulations} />} />
         </Routes>

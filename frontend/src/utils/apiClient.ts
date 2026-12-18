@@ -23,7 +23,7 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
   }
   return response;
 }
-async function json<T>(path: string, init?: RequestInit): Promise<T> {
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await request(path, init);
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw new Error('API вернул неожиданный формат ответа. Проверьте адрес сервера.');

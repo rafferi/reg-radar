@@ -3,6 +3,7 @@ import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { ExternalLink, ArrowLeft, Download, Printer } from 'lucide-react';
 import { usePublication } from '../hooks/usePublications';
 import MatchItem from '../components/MatchItem';
+import AnalysisAttempts from '../components/AnalysisAttempts';
 import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
 import { isDemo } from '../utils/apiClient';
@@ -14,7 +15,7 @@ type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
   const [params] = useSearchParams();
-  const { publication, loading, error } = usePublication(id, params.get('revision') ?? undefined, params.get('regulation_version') ?? undefined);
+  const { publication, loading, error, refresh } = usePublication(id, params.get('revision') ?? undefined, params.get('regulation_version') ?? undefined);
   useEffect(() => { window.scrollTo({top:0}); }, [id]);
   if (!publication) return <main className="page detail-page">
     <Link to="/" className="back-link"><ArrowLeft size={16}/>Назад к ленте</Link>
@@ -46,6 +47,7 @@ export default function DetailPage() {
         <button onClick={()=>exportSingle('pdf')} className="glass-button-secondary"><Printer size={16}/>Печать / сохранить PDF</button>
       </div>
     </header>
+    {!isDemo() && publication.regulation_version && <AnalysisAttempts key={`${publication.id}-${publication.revision}-${publication.regulation_version}`} publication={publication} refresh={refresh}/>}
     {(publication.topic||publication.reason||publication.summary) && <section className="detail-section">
       <h2>Результат анализа</h2>
       <div className="glass-card">

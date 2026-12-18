@@ -37,3 +37,11 @@ test('printable PDF preview escapes untrusted HTML and retains empty report mess
   assert.match(html, /Нет публикаций/);
   assert.match(html, /size:A4/);
 });
+
+test('escaped report values stay readable without becoming HTML or headings', () => {
+  const html = reportHtml('# Report\n- **Source:** <https://example.org/?x=1&y=2>\n- **Quote:** literal \\*\\*bold\\*\\* \\# &lt;script&gt; &amp; data\n> first \\| second');
+  assert.match(html, /https:\/\/example.org\/\?x=1&amp;y=2/);
+  assert.match(html, /literal \*\*bold\*\* # &lt;script&gt; &amp; data/);
+  assert.match(html, /first \| second/);
+  assert.doesNotMatch(html, /<script>|&amp;lt;script|\\\*/);
+});

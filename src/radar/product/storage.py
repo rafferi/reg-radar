@@ -3,13 +3,24 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import Float, ForeignKey, Integer, String, Text, UniqueConstraint, select, update
+from sqlalchemy import (
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    select,
+    update,
+)
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 
 from radar.analysis.schemas import AnalysisResult
-from radar.ingest.storage import Base
+from radar.analysis.validator import quote_exists_in_source
+from radar.ingest.storage import Base, RevisionORM
 from radar.monitoring.storage import NotificationORM
+from radar.regulation.schemas import RegulationVersion
 
 
 class SavedAnalysis(Base):
@@ -21,6 +32,15 @@ class SavedAnalysis(Base):
     config_key: Mapped[str] = mapped_column(String(64))
     payload: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[float] = mapped_column(Float)
+
+
+class AnalysisAttempt(Base):
+    __tablename__ = "product_analysis_attempts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    analysis_id: Mapped[int] = mapped_column(ForeignKey("product_analyses.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20))
+    finished_at: Mapped[float] = mapped_column(Float)
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class CollectionJob(Base):
@@ -51,10 +71,50 @@ class ProductRepository:
             row = session.scalars(query.order_by(SavedAnalysis.updated_at.desc(), SavedAnalysis.id.desc())).first()
             return (AnalysisResult.model_validate_json(row.payload), row.updated_at) if row else None
 
-    def save(self, revision_id: int, config_key: str, version: str,
-             result: AnalysisResult, *, notify: bool) -> None:
-        # One transaction: the visible result and its notification cannot diverge.
+    def history(self, revision_id: int, key: str) -> list[dict]:
+        with self.sessions() as session:
+            rows = session.scalars(select(AnalysisAttempt).join(SavedAnalysis).where(
+                SavedAnalysis.revision_id == revision_id, SavedAnalysis.config_key == key
+            ).order_by(AnalysisAttempt.id))
+            return [{"status": r.status, "finished_at": datetime.fromtimestamp(r.finished_at, UTC),
+                     "error": r.error} for r in rows]
+
+    def queue_retry(self, revision_id: int, key: str) -> bool:
         with self.sessions.begin() as session:
+            row = session.scalar(select(SavedAnalysis).where(
+                SavedAnalysis.revision_id == revision_id, SavedAnalysis.config_key == key
+            ))
+            if not row:
+                return False
+            result = AnalysisResult.model_validate_json(row.payload)
+            if result.processing_status != "failed":
+                return False
+            pending = result.model_copy(update={"processing_status": "pending", "error_message": None})
+            changed = session.execute(update(SavedAnalysis).where(
+                SavedAnalysis.id == row.id, SavedAnalysis.payload == row.payload,
+                SavedAnalysis.updated_at == row.updated_at
+            ).values(payload=pending.model_dump_json()))
+            return changed.rowcount == 1
+
+    def save(self, revision_id: int, config_key: str, snapshot: RegulationVersion,
+             result: AnalysisResult, *, notify: bool) -> None:
+        version = snapshot.version
+        with self.sessions.begin() as session:
+            rev = session.get(RevisionORM, revision_id)
+            if (not rev or result.publication_id != str(rev.publication_id)
+                    or result.revision != rev.revision or result.regulation_version != version):
+                raise ValueError("Analysis does not match its revision or regulation")
+            rules = {c.clause_id: c for c in snapshot.clauses}
+            for match in result.matches:
+                clause = rules.get(match.clause_id)
+                if (not clause or match.process != clause.process
+                        or not quote_exists_in_source(match.publication_quote, rev.extracted_text)
+                        or not quote_exists_in_source(match.clause_quote, clause.text)):
+                    result = result.model_copy(update={
+                        "decision": "needs_review", "matches": (), "summary": None,
+                        "reason": "При сохранении не удалось подтвердить пункт или цитату. Проверьте оригинал.",
+                    })
+                    break
             row = session.scalars(select(SavedAnalysis).where(
                 SavedAnalysis.revision_id == revision_id,
                 SavedAnalysis.config_key == config_key,
@@ -64,6 +124,9 @@ class ProductRepository:
                 session.add(row)
             row.payload = result.model_dump_json()
             row.updated_at = datetime.now(UTC).timestamp()
+            session.flush()
+            session.add(AnalysisAttempt(analysis_id=row.id, status=result.processing_status,
+                                        finished_at=row.updated_at, error=result.error_message))
             if notify and result.processing_status == "completed" and result.decision in ("relevant", "needs_review"):
                 existing = session.scalars(select(NotificationORM).where(
                     NotificationORM.publication_id == result.publication_id,

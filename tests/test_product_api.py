@@ -75,6 +75,61 @@ def upload(client, version="v1", markdown=MARKDOWN):
                        files={"file": ("regulation.md", markdown.encode(), "text/markdown")})
 
 
+@pytest.mark.parametrize("bad_ref", [False, True])
+def test_product_upgrade_preserves_history_and_resolves_references(fixture, bad_ref):
+    from hashlib import sha256
+
+    from radar.core.config import Settings
+
+    service, client, llm = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    active = service.regulations.get_active_version()
+    original = service.config_key(active)
+    legacy = "|".join((PROFILE.model_dump_json(exclude={"work_areas"}), active.version,
+                       active.content_hash, active.embedding_model, llm.model_name, "analysis-v1"))
+    assert original == sha256(legacy.encode()).hexdigest()
+    assert service.process_pending() == 1
+    rev = pub.latest_revision.id
+    old = service.repo.get(rev, config_key=original)[0]
+    assert old.prompt_version == "analysis-v1"
+
+    class ReferenceLLM(FakeLLM):
+        def map_clauses(self, *, user_prompt, **kwargs):
+            assert "[P1]" in user_prompt and "[R1]" in user_prompt
+            return MappingDraft(decision="relevant", summary="Изменена форма.", matches=(
+                ClauseMatch(clause_id="4.2", process="Отчётность",
+                            publication_quote="P999" if bad_ref else "P1", clause_quote="R1",
+                            action="Проверить новое поле формы при подготовке выгрузки."),
+            ))
+
+    settings = Settings(_env_file=None, radar_analysis_prompt="analysis-v22")
+    assert settings.radar_analysis_prompt == "analysis-v22"
+    model = ReferenceLLM()
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=model,
+                                       prompt_version=settings.radar_analysis_prompt)
+    current = service.config_key(active)
+    assert current != original
+    assert service.process_pending() == 1
+    card = client.get(f"/publications/{pub.id}").json()
+    assert card["processing_status"] == "completed", card
+    if bad_ref:
+        assert card["decision"] == "needs_review" and not card["matches"]
+    else:
+        assert card["matches"] and card["matches"][0]["publication_quote"] == QUOTE, card
+        assert card["matches"][0]["clause_quote"] in MARKDOWN
+    assert service.repo.get(rev, config_key=original)[0] == old
+    assert service.repo.get(rev, config_key=current)[0].prompt_version == "analysis-v22"
+    assert client.get("/publications").json() == [card]
+    assert service.process_pending() == 0 and llm.calls == model.calls == 1
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=model,
+                                       prompt_version="analysis-v22", top_k=2)
+    assert service.config_key(active) != current
+    service.analyzer = AnalysisService(regulation_store=service.regulations, llm=llm)
+    assert service.config_key(active) == original
+    assert service.process_pending() == 0 and llm.calls == 1
+
+
 def test_end_to_end_contract(fixture):
     service, client, llm = fixture
     assert client.get("/health").status_code == 200
@@ -159,3 +214,69 @@ def test_collection_failure_and_restart(fixture):
     assert service.repo.claim() == second
     service.repo.recover_jobs()
     assert client.get("/jobs/" + second).json()["status"] == "failed"
+
+
+def test_retry_records_attempts_and_respects_cooldown(fixture, monkeypatch):
+    service, client, llm = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    url = f"/publications/{pub.id}"
+    original = llm.classify
+
+    def timeout(**kwargs):
+        raise TimeoutError("sensitive")
+
+    monkeypatch.setattr(llm, "classify", timeout)
+    assert service.process_pending() == 1
+    history = client.get(url + "/attempts").json()
+    assert "timeout" in history[0]["error"] and "sensitive" not in str(history)
+    monkeypatch.setattr(llm, "classify", original)
+    monkeypatch.setattr(llm, "retry_after", 30, raising=False)
+    retry = url + "/retry?revision=1"
+    assert client.post(retry).status_code == 429
+    monkeypatch.setattr(llm, "retry_after", 0)
+    assert client.post(url + "/retry?revision=2").status_code == 409
+    assert client.post(retry).status_code == 202
+    assert client.post(retry).status_code == 409
+    assert service.process_pending() == 1 and service.process_pending() == 0
+    assert [a["status"] for a in client.get(url+"/attempts").json()] == ["failed", "completed"]
+    assert client.post(retry).status_code == 409
+
+
+@pytest.mark.parametrize("field", ["publication_quote", "clause_quote", "clause_id", "process"])
+def test_save_rechecks_evidence(fixture, field):
+    service, client, _ = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    version = service.regulations.get_active_version()
+    rev = pub.latest_revision
+    result = service.analyzer.analyze(service.input_for(pub, rev), profile=service.profile,
+                                      regulation_version=version.version)
+    forged = result.matches[0].model_copy(update={field: "Не существует"})
+    service.repo.save(rev.id, "forged", version, result.model_copy(update={"matches": (forged,)}), notify=False)
+    saved = service.repo.get(rev.id, config_key="forged")[0]
+    assert saved.decision == "needs_review" and not saved.matches and not saved.summary
+
+
+def test_profile_changes_current_analysis_and_preserves_history(fixture):
+    from radar.product.profiles import ProfileRepository
+
+    service, client, llm = fixture
+    upload(client)
+    pub = add_publication(service.publications)
+    url = f"/publications/{pub.id}"
+    service.process_pending()
+    current = client.get("/profile").json()
+    edited = {**current, "work_areas": ["Платежи"], "name": "Новый профиль"}
+    assert client.put("/profile", json={**edited, "work_areas": []}).status_code == 422
+    saved = client.put("/profile", json=edited).json()
+    assert saved["version"] != current["version"]
+    assert ProfileRepository(service.publications.engine).get().version == saved["version"]
+    assert client.put("/profile", json={**edited, "name": "Конфликт"}).status_code == 409
+    assert client.get(url + "?revision=1&regulation_version=v1").json()["processing_status"] == "pending"
+    assert client.get(url + "/attempts").json() == []
+    assert client.get(url + "/attempts?revision=2").status_code == 409
+    assert client.post(url + "/retry?revision=1&regulation_version=old").status_code == 409
+    service.process_pending()
+    assert client.put("/profile", json=saved).json() == saved
+    assert service.process_pending() == 0 and llm.calls == 2

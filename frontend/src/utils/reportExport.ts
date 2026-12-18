@@ -37,13 +37,21 @@ function zip(files: Record<string, string>): Blob {
   return new Blob([...local, ...central, end], {type: DOCX_TYPE});
 }
 type Row = { kind: 'title'|'heading'|'subheading'|'bullet'|'text'; text: string };
+// Decode only the markup used by our report writers, after classifying lines.
+// Output is escaped again for HTML/XML, so decoded text cannot become markup.
+function plainReportText(value: string): string {
+  return value.replace(/(?<!\\)\*\*([^*]+)\*\*/g, '$1')
+    .replace(/<(https?:\/\/[^<>\s]+)>/g, '$1')
+    .replace(/\\([\\`*_{}\[\]()#+!|~-])|&(?:amp|lt|gt);/g, (match, escaped: string | undefined) =>
+      escaped ?? ({'&amp;':'&','&lt;':'<','&gt;':'>'}[match] ?? match));
+}
 function rows(markdown: string): Row[] {
   return markdown.split(/\r?\n/).flatMap(line => {
     if (!line.trim() || line.trim() === '---') return [];
     const match = /^(#{1,3})\s+/.exec(line);
     const bullet = /^\s*-\s+/.exec(line);
     const kind: Row['kind'] = match ? (match[1].length === 1 ? 'title' : match[1].length === 2 ? 'heading' : 'subheading') : bullet ? 'bullet' : 'text';
-    return [{kind, text: line.slice(match?.[0].length ?? bullet?.[0].length ?? 0).replace(/\*\*([^*]+)\*\*/g, '$1')}];
+    return [{kind, text: plainReportText(line.slice(match?.[0].length ?? bullet?.[0].length ?? 0).replace(/^>\s?/, ''))}];
   });
 }
 export function reportDocx(markdown: string): Blob {

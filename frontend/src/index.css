@@ -201,3 +201,13 @@ input:focus,textarea:focus { border-color:var(--accent); }
 .clause-row .clause-link { flex:none; }
 .clause-row.clause-selected { background:var(--accent-soft); }
 @media(max-width:1000px){.management-grid{grid-template-columns:1fr}}
+
+.feed-date-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.feed-date-controls label { display:flex; align-items:center; gap:6px; color:var(--secondary); font-size:12px; }
+.feed-date-controls input { max-width:145px; }
+.profile-form { max-width:840px; }
+.profile-form label { color:var(--ink); }
+.profile-form textarea { width:100%; }
+.analysis-attempts { display:grid; gap:10px; }
+.analysis-attempts button { justify-self:start; }
+.analysis-attempts ol { margin:10px 0 0 20px; list-style:decimal; overflow-wrap:anywhere; color:var(--secondary); }

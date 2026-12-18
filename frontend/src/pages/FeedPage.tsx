@@ -17,6 +17,9 @@ export default function FeedPage() {
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [search, setSearch] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const validDates = !dateFrom || !dateTo || dateFrom <= dateTo;
   const collect = async () => {
     setCollecting(true); setCollectMessage('');
     try {
@@ -34,7 +37,8 @@ export default function FeedPage() {
   const filtered = publications.filter((p: Publication) => {
     const sourceMatch = sourceFilter === 'all' || p.source === sourceFilter;
     const statusMatch = statusFilter === 'all' || (statusFilter === 'attention' && (p.decision === 'relevant' || p.decision === 'needs_review')) || (statusFilter === 'checked' && p.decision === 'irrelevant');
-    return sourceMatch && statusMatch && (!query || [p.title, p.summary, p.source_name, p.topic].some(value => value?.toLocaleLowerCase('ru').includes(query)));
+    const dateMatch = validDates && (!dateFrom || p.published_on >= dateFrom) && (!dateTo || p.published_on <= dateTo);
+    return dateMatch && sourceMatch && statusMatch && (!query || [p.title, p.summary, p.source_name, p.topic].some(value => value?.toLocaleLowerCase('ru').includes(query)));
   }).sort((a, b) => b.published_on.localeCompare(a.published_on));
   const attention = publications.filter(p => p.decision === 'relevant' || p.decision === 'needs_review').length;
   const kpis = [
@@ -66,6 +70,12 @@ export default function FeedPage() {
           <div className="filters">
             <div className="filter-group"><span>Источник</span><div role="group" aria-label="Источник" className="filter-buttons">{sourceButtons.map(b=><button key={b.value} aria-pressed={sourceFilter===b.value} onClick={()=>setSourceFilter(b.value)}>{b.label}</button>)}</div></div>
             <div className="filter-group"><span>Статус</span><div role="group" aria-label="Статус" className="filter-buttons">{statusButtons.map(b=><button key={b.value} aria-pressed={statusFilter===b.value} onClick={()=>setStatusFilter(b.value)}>{b.label}</button>)}</div></div>
+            <div className="filter-group feed-date-filter"><span>Дата публикации</span><div className="feed-date-controls">
+              <label>С<input aria-label="Дата публикации с" type="date" value={dateFrom} onChange={e=>setDateFrom(e.target.value)}/></label>
+              <label>По<input aria-label="Дата публикации по" type="date" value={dateTo} onChange={e=>setDateTo(e.target.value)}/></label>
+              {(dateFrom || dateTo) && <button className="glass-button-secondary" onClick={()=>{setDateFrom('');setDateTo('');}}>Сбросить даты</button>}
+            </div></div>
+            {!validDates && <p role="alert" className="text-error text-sm">Дата начала не может быть позже даты окончания.</p>}
           </div>
         </div>
         <div className="document-table-head"><span>Публикация</span><span>Статус</span></div>

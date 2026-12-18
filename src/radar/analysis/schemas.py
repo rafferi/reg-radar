@@ -8,9 +8,16 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 ProcessingStatus = Literal["pending", "completed", "failed"]
 AnalysisDecision = Literal["relevant", "irrelevant", "needs_review"]
@@ -38,10 +45,11 @@ class CompanyProfile(BaseModel):
 
     name: str = Field(..., min_length=1, description="Название компании")
     description: str = Field(..., min_length=1, description="Краткое описание деятельности и продуктов")
+    work_areas: tuple[str, ...] = Field(default=(), description="Направления работы компании")
     focus_areas: tuple[str, ...] = Field(
         ...,
         min_length=1,
-        description="Ключевые зоны регулирования и процессов компании",
+        description="Темы публикаций, интересующие компанию",
     )
     excluded_areas: tuple[str, ...] = Field(
         default=(),
@@ -53,11 +61,10 @@ class CompanyProfile(BaseModel):
     def _clean_required(cls, value: str) -> str:
         return _require_non_empty(value)
 
-    @field_validator("focus_areas", "excluded_areas")
+    @field_validator("work_areas", "focus_areas", "excluded_areas")
     @classmethod
     def _clean_area_items(cls, values: tuple[str, ...]) -> tuple[str, ...]:
-        cleaned = tuple(item.strip() for item in values if item and item.strip())
-        return cleaned
+        return tuple(dict.fromkeys(item.strip() for item in values if item.strip()))
 
     @model_validator(mode="after")
     def _validate_focus_not_empty(self) -> CompanyProfile:
@@ -70,9 +77,12 @@ class CompanyProfile(BaseModel):
         lines = [
             f"Организация: {self.name}",
             f"Профиль: {self.description}",
-            "Ключевые зоны контроля:",
-            *(f"- {area}" for area in self.focus_areas),
         ]
+        if self.work_areas:
+            lines.append("Направления работы:")
+            lines.extend(f"- {area}" for area in self.work_areas)
+        lines.append("Ключевые зоны контроля:")
+        lines.extend(f"- {area}" for area in self.focus_areas)
         if self.excluded_areas:
             lines.append("Не относится к организации:")
             lines.extend(f"- {area}" for area in self.excluded_areas)
@@ -110,6 +120,19 @@ class PublicationInput(BaseModel):
     @classmethod
     def _clean_optional(cls, value: str | None) -> str | None:
         return _strip_optional(value)
+
+
+class AnalysisPolicy(BaseModel):
+    """Effective local pipeline settings covered by a stored analysis fingerprint."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    revision: str = Field(min_length=1)
+    top_k: int = Field(gt=0)
+    irrelevant_confidence_threshold: float = Field(ge=0, le=1)
+    max_publication_chars: int = Field(gt=0)
+    classify_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    map_prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ClassificationDraft(BaseModel):
@@ -219,10 +242,28 @@ class RejectedMatch(BaseModel):
         return _require_non_empty(value)
 
 
+class IndependentEvidence(NamedTuple):
+    """Provenance for one accepted, deterministic fallback pair; never a model proposal."""
+
+    clause_id: str
+    publication_ref: str
+    clause_ref: str
+    method: Literal["client_condition", "alternate_process"] = "client_condition"
+    rejected_refs: tuple[tuple[str, str], ...] = ()
+
+
 class AnalysisResult(BaseModel):
     """Финальный неизменяемый результат анализа одной редакции публикации."""
 
     model_config = ConfigDict(frozen=True)
+    # Internal only: enough to independently rebuild the exact evidence packet before saving.
+    _mapping_scope: tuple[tuple[str, ...], int] | None = PrivateAttr(default=None)
+    _independent_evidence: tuple[IndependentEvidence, ...] = PrivateAttr(default=())
+
+    @property
+    def independent_evidence(self) -> tuple[IndependentEvidence, ...]:
+        """Accepted fallback provenance, separate from the public card and raw model draft."""
+        return self._independent_evidence
 
     publication_id: str = Field(..., min_length=1)
     revision: int = Field(default=1, ge=1)
@@ -231,7 +272,9 @@ class AnalysisResult(BaseModel):
     source_url: str = Field(..., min_length=1)
     published_on: date | None = Field(default=None)
 
-    processing_status: ProcessingStatus = Field(..., description="Статус обработки: completed / pending / failed")
+    processing_status: ProcessingStatus = Field(
+        ..., description="Статус обработки: completed / pending / failed"
+    )
     decision: AnalysisDecision | None = Field(
         default=None,
         description="Решение по релевантности (строго None при pending/failed)",
@@ -301,9 +344,7 @@ class AnalysisResult(BaseModel):
                     "При decision='relevant' должен быть хотя бы один подтверждённый пункт в matches."
                 )
             if not self.regulation_version:
-                raise ValueError(
-                    "При decision='relevant' необходимо указать regulation_version."
-                )
+                raise ValueError("При decision='relevant' необходимо указать regulation_version.")
         return self
 
     def to_card_dict(self) -> dict[str, Any]:

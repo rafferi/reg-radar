@@ -6,25 +6,27 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 
-from radar.analysis.graph import AnalysisService
-from radar.analysis.llm import GigaChatLLM
+from radar.analysis.graph import MODEL_ERRORS, AnalysisService, default_analysis_policy
 from radar.analysis.prompts import DEFAULT_PROMPT_VERSION
 from radar.analysis.publication import publication_response
 from radar.analysis.schemas import AnalysisResult, CompanyProfile, PublicationInput
 from radar.core.config import Settings
-from radar.ingest.cbr import CbrAdapter, DEFAULT_CBR_SECTION_URL
-from radar.ingest.pravo import PravoAdapter, DEFAULT_PRAVO_LIST_URL
+from radar.ingest.cbr import DEFAULT_CBR_SECTION_URL, CbrAdapter
+from radar.ingest.pravo import DEFAULT_PRAVO_LIST_URL, PravoAdapter
 from radar.ingest.schemas import PublicationRecord, RevisionRecord
 from radar.ingest.storage import FileArtifactStore, PublicationRepository
 from radar.monitoring.scheduler import RadarScheduler
 from radar.monitoring.storage import MonitoringRepository
+from radar.product.gigachat import create_llm
+from radar.product.profiles import ProfileRepository, ProfileSnapshot
+from radar.product.storage import ProductRepository
 from radar.regulation.embeddings import LocalOnnxEmbedder
 from radar.regulation.schemas import RegulationVersion
 from radar.regulation.store import RegulationStore
-from radar.product.storage import ProductRepository
 
 logger = logging.getLogger(__name__)
 
@@ -43,25 +45,51 @@ class ProductService:
     def __init__(self, *, publications: PublicationRepository, monitoring: MonitoringRepository,
                  regulations: RegulationStore, analyzer: AnalysisService | None,
                  profile: CompanyProfile, collect: Callable, model_name: str,
-                 retry_seconds: float = 300):
+                 retry_seconds: float = 300, prompt_version: str = DEFAULT_PROMPT_VERSION):
         self.publications = publications
         self.monitoring = monitoring
         self.regulations = regulations
         self.analyzer = analyzer
-        self.profile = profile
+        self.profiles = ProfileRepository(publications.engine)
+        self.profile_lock = threading.RLock()
+        self.profile_snapshot = self.profiles.get() or self.profiles.save(profile)
         self.collect = collect
         self.model_name = model_name
+        self.prompt_version = prompt_version
+        self._fallback_policy = default_analysis_policy(prompt_version) if analyzer is None else None
         self.retry_seconds = retry_seconds
         self.repo = ProductRepository(publications.engine)
+        self.resources = ExitStack()
+        self.analysis_lock = threading.Lock()
         self.stop = threading.Event()
         self.wake = threading.Event()
         self.job_lock = threading.Lock()
         self.thread: threading.Thread | None = None
 
-    def config_key(self, version: RegulationVersion) -> str:
-        prompt = self.analyzer.prompt_version if self.analyzer else DEFAULT_PROMPT_VERSION
-        raw = "|".join((self.profile.model_dump_json(), version.version, version.content_hash,
+    @property
+    def profile(self) -> CompanyProfile:
+        return self.profile_snapshot.profile
+
+    def update_profile(self, profile: CompanyProfile, expected: str) -> ProfileSnapshot:
+        with self.profile_lock:
+            snapshot = self.profiles.save(profile, expected_version=expected)
+            self.profile_snapshot = snapshot
+            self.wake.set()
+            return snapshot
+
+    def config_key(self, version: RegulationVersion, snapshot: CompanyProfile | None = None) -> str:
+        prompt = self.analyzer.prompt_version if self.analyzer else self.prompt_version
+        # Keep the original v1 key for existing profiles without work_areas.
+        snapshot = snapshot or self.profile
+        profile = snapshot.model_dump_json(
+            exclude={"work_areas"} if not snapshot.work_areas else None
+        )
+        raw = "|".join((profile, version.version, version.content_hash,
                         version.embedding_model, self.model_name, prompt))
+        if prompt != DEFAULT_PROMPT_VERSION:
+            policy = self.analyzer.policy if self.analyzer else self._fallback_policy
+            assert policy is not None
+            raw += "|" + policy.model_dump_json()
         return hashlib.sha256(raw.encode()).hexdigest()
 
     @staticmethod
@@ -78,26 +106,38 @@ class ProductService:
         return AnalysisResult(publication_id=str(pub.id), revision=rev.revision, title=rev.title,
                               source=pub.source_name, source_url=pub.canonical_url,
                               published_on=rev.published_on,
-                              prompt_version=self.analyzer.prompt_version if self.analyzer else DEFAULT_PROMPT_VERSION,
+                              prompt_version=self.analyzer.prompt_version if self.analyzer else self.prompt_version,
                               **kwargs)
 
     def process_pending(self, *, limit: int = 5) -> int:
+        with self.analysis_lock:
+            return self._process_pending(limit)
+
+    def _process_pending(self, limit: int) -> int:
         # Chroma and GigaChat belong exclusively to this single API worker.
         version = self.regulations.get_active_version()
         if version is None:
             return 0
-        key = self.config_key(version)
+        profile = self.profile
+        key = self.config_key(version, profile)
         count = 0
         for pub in self.publications.list_publications():
             for rev in pub.revisions:
+                if self.profile != profile:
+                    return count
                 if rev != pub.latest_revision:
                     historical = self.repo.get(rev.id)
                     if historical and historical[0].processing_status == "completed":
                         continue
                 previous = self.repo.get(rev.id, config_key=key)
-                if previous and (previous[0].processing_status == "completed" or
-                                 time.time() - previous[1] < self.retry_seconds):
-                    continue
+                if previous:
+                    last, updated = previous
+                    if last.processing_status == "completed":
+                        continue
+                    if last.processing_status == "failed" and (
+                        last.error_message == MODEL_ERRORS["FILTERED"] or time.time() - updated < self.retry_seconds
+                    ):
+                        continue
                 if rev.extraction_status == "needs_review" or not rev.extracted_text.strip():
                     result = self.base_result(pub, rev, processing_status="completed", decision="needs_review",
                                               regulation_version=version.version,
@@ -106,21 +146,25 @@ class ProductService:
                     result = self.base_result(pub, rev, processing_status="failed",
                                               regulation_version=version.version,
                                               error_message="Не настроены учётные данные GigaChat")
+                elif self.analyzer.retry_after:
+                    # Keep unprocessed documents pending while the provider is throttling us.
+                    continue
                 else:
                     try:
-                        result = self.analyzer.analyze(self.input_for(pub, rev), profile=self.profile,
+                        result = self.analyzer.analyze(self.input_for(pub, rev), profile=profile,
                                                        regulation_version=version.version)
                         # Cache tracks the requested configuration even when classification
                         # ends before RAG. Never attach matches from another version.
                         if result.regulation_version not in (None, version.version):
                             raise ValueError("Несовпадение версии анализа")
-                        result = result.model_copy(update={"regulation_version": version.version,
-                            **({"error_message": "Сбой анализа"} if result.processing_status == "failed" else {})})
+                        result = result.model_copy(update={"regulation_version": version.version})
+                        if result.processing_status == "failed" and result.error_message not in MODEL_ERRORS.values():
+                            result = result.model_copy(update={"error_message": "Сбой анализа"})
                     except Exception:
                         logger.error("Analysis failed for publication %s revision %s", pub.id, rev.revision)
                         result = self.base_result(pub, rev, processing_status="failed",
                                                   regulation_version=version.version, error_message="Сбой анализа")
-                self.repo.save(rev.id, key, version.version, result,
+                self.repo.save(rev.id, key, version, result,
                                notify=self.monitoring.get_settings().notifications_enabled)
                 count += 1
                 if count >= limit or self.stop.is_set():
@@ -129,18 +173,19 @@ class ProductService:
 
     def card(self, pub: PublicationRecord, rev: RevisionRecord,
              *, version: str | None = None) -> dict | None:
-        if version is not None:
+        active = self.regulations.get_active_version()
+        if version is not None and (not active or version != active.version or pub.latest_revision != rev):
             stored = self.repo.get(rev.id, version=version)
             if stored is None:
                 return None
         else:
-            active = self.regulations.get_active_version()
             stored = self.repo.get(rev.id, config_key=self.config_key(active)) if active else None
             # Preserve previous analyses when a user opens an older revision.
             if stored is None and pub.latest_revision != rev:
                 stored = self.repo.get(rev.id)
         result = stored[0] if stored else self.base_result(pub, rev, processing_status="pending",
                          reason="Ожидает анализа" if self.regulations.get_active_version() else "Загрузите регламент")
+        result = result.model_copy(update={"published_on": rev.published_on})
         return publication_response(result, source=pub.source, source_name=pub.source_name)
 
     def feed(self, *, start: date | None = None, end: date | None = None,
@@ -200,6 +245,7 @@ class ProductService:
         self.wake.set()
         if self.thread:
             self.thread.join()
+        self.resources.close()
 
 
 def build_service(settings: Settings) -> ProductService:
@@ -214,12 +260,10 @@ def build_service(settings: Settings) -> ProductService:
                                   cache_dir=settings.radar_models_dir or data / "models"),
         persist_dir=data / "regulations",
     )
-    profile = CompanyProfile.model_validate_json(settings.radar_company_profile.read_text(encoding="utf-8"))
-    analyzer = None
-    if settings.credentials:
-        analyzer = AnalysisService(regulation_store=store, llm=GigaChatLLM(
-            credentials=settings.credentials, scope=settings.gigachat_scope,
-            model=settings.gigachat_model, ca_bundle_file=settings.gigachat_ca_bundle_file))
+    saved = ProfileRepository(pub.engine).get()
+    profile = saved.profile if saved else CompanyProfile.model_validate_json(
+        settings.radar_company_profile.read_text(encoding="utf-8-sig")
+    )
     ca_bundle = settings.cbr_ca_bundle or True
     scheduler = RadarScheduler(
         publication_repository=pub, monitoring_repository=mon,
@@ -233,6 +277,14 @@ def build_service(settings: Settings) -> ProductService:
         lock_dir=Path(os.getenv("RADAR_LOCK_DIR", str(data / "locks"))),
         limit_per_source=None,
     )
-    return ProductService(publications=pub, monitoring=mon, regulations=store, analyzer=analyzer,
+    service = ProductService(publications=pub, monitoring=mon, regulations=store, analyzer=None,
                           profile=profile, collect=scheduler.run_active_sources_once,
-                          model_name=settings.gigachat_model)
+                          model_name=settings.gigachat_model, prompt_version=settings.radar_analysis_prompt)
+    if settings.credentials:
+        with ExitStack() as resources:
+            service.analyzer = AnalysisService(
+                regulation_store=store, prompt_version=settings.radar_analysis_prompt,
+                llm=create_llm(resources, settings),
+            )
+            service.resources = resources.pop_all()
+    return service
