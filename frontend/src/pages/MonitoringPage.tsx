@@ -47,11 +47,10 @@ export default function MonitoringPage() {
     } catch (e) { setNotificationError(errorText(e)); }
     finally { setReading(undefined); }
   };
-  return <main className="max-w-4xl mx-auto px-6 py-8">
-    <Link to="/" className="glass-button-secondary">← Назад к ленте</Link>
-    <h1 className="text-dark font-bold text-2xl my-6">Настройки и уведомления</h1>
-    {demo ? <p className="glass-card">Эти функции доступны в рабочем режиме. В деморежиме запросы к серверу отключены.</p> : <>
-      <section className="glass-card mb-6">
+  return <main className="page management-page">
+    <header className="page-heading"><div><h1>Настройки и уведомления</h1><p>Расписание мониторинга и входящие уведомления</p></div></header>
+    {demo ? <p className="glass-card">Эти функции доступны в рабочем режиме. В деморежиме запросы к серверу отключены.</p> : <div className="management-grid">
+      <section className="panel management-form">
         <h2 className="text-lg font-semibold mb-4">Мониторинг источников</h2>
         {settingsError && <p role="alert" className="text-error mb-3">{settingsError}</p>}
         {!settings ? settingsError ? <button className="glass-button-secondary" onClick={() => window.location.reload()}>Повторить</button> : <p role="status">Загрузка настроек…</p> :
@@ -74,17 +73,17 @@ export default function MonitoringPage() {
           </form>}
         {notice && <p role="status" className="text-success mt-3">{notice}</p>}
       </section>
-      <section className="glass-card">
+      <section className="panel management-versions">
         <h2 className="text-lg font-semibold mb-4">Уведомления · непрочитано {notifications.filter(n => !n.read).length}</h2>
         {notificationError && <p role="alert" className="text-error">{notificationError}</p>}
         {notificationsLoading ? <p role="status">Загрузка уведомлений…</p> : !notificationError && !notifications.length ? <p>Уведомлений пока нет.</p> : null}
-        <div className="space-y-3">{notifications.map(n => <article key={n.id} className="border-b border-white/50 pb-3">
+        <div className="space-y-3">{notifications.map(n => <article key={n.id} className="version-row">
           <Link className="font-semibold underline" to={'/publication/' + encodeURIComponent(n.publication_id) + (n.revision ? '?revision=' + n.revision : '')}>{n.title}</Link>
           <p className="text-secondary text-sm">{formatRelativeTime(n.created_at)} · {n.read ? 'Прочитано' : 'Новое'}</p>
           {n.reason && <p className="text-sm">{n.reason}</p>}
           {!n.read && <button disabled={reading !== undefined} onClick={() => markRead(n.id)} className="glass-button-secondary mt-2">{reading === n.id ? 'Сохранение…' : 'Отметить прочитанным'}</button>}
         </article>)}</div>
       </section>
-    </>}
+    </div>}
   </main>;
 }

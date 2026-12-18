@@ -1,10 +1,8 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Radar, AlertTriangle, CheckCircle2, Loader2, FileText, BookOpen } from 'lucide-react';
+import { RefreshCw, Play, Search } from 'lucide-react';
 import { usePublications } from '../hooks/usePublications';
 import PublicationCard from '../components/PublicationCard';
 import SourceIndicator from '../components/SourceIndicator';
-import BackgroundBlobs from '../components/BackgroundBlobs';
 import ReportButton from '../components/ReportButton';
 import { api, errorText, isDemo } from '../utils/apiClient';
 import type { Publication } from '../types/api';
@@ -16,6 +14,9 @@ export default function FeedPage() {
   const { publications, sources, loading, error, sourceError, refresh } = usePublications();
   const [collecting, setCollecting] = useState(false);
   const [collectMessage, setCollectMessage] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [search, setSearch] = useState('');
   const collect = async () => {
     setCollecting(true); setCollectMessage('');
     try {
@@ -29,256 +30,55 @@ export default function FeedPage() {
     } catch (e) { setCollectMessage(errorText(e)); }
     finally { setCollecting(false); }
   };
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-
+  const query = search.trim().toLocaleLowerCase('ru');
   const filtered = publications.filter((p: Publication) => {
     const sourceMatch = sourceFilter === 'all' || p.source === sourceFilter;
-    let statusMatch = true;
-    if (statusFilter === 'attention') {
-      statusMatch = p.decision === 'relevant' || p.decision === 'needs_review';
-    } else if (statusFilter === 'checked') {
-      statusMatch = p.decision === 'irrelevant';
-    }
-    return sourceMatch && statusMatch;
+    const statusMatch = statusFilter === 'all' || (statusFilter === 'attention' && (p.decision === 'relevant' || p.decision === 'needs_review')) || (statusFilter === 'checked' && p.decision === 'irrelevant');
+    return sourceMatch && statusMatch && (!query || [p.title, p.summary, p.source_name, p.topic].some(value => value?.toLocaleLowerCase('ru').includes(query)));
   }).sort((a, b) => b.published_on.localeCompare(a.published_on));
-
-  const sourceButtons: { value: SourceFilter; label: string }[] = [
-    { value: 'all', label: 'Все' },
-    { value: 'cbr', label: 'Банк России' },
-    { value: 'pravo', label: 'Официальное опубликование' },
+  const attention = publications.filter(p => p.decision === 'relevant' || p.decision === 'needs_review').length;
+  const kpis = [
+    {label:'Всего публикаций', value:publications.length},
+    {label:'Требуют внимания', value:attention, emphasis:true},
+    {label:'Релевантных', value:publications.filter(p => p.decision === 'relevant').length},
+    {label:'В обработке', value:publications.filter(p => p.processing_status === 'pending').length},
   ];
-
-  const statusButtons: { value: StatusFilter; label: string }[] = [
-    { value: 'all', label: 'Все' },
-    { value: 'attention', label: 'Требуют внимания' },
-    { value: 'checked', label: 'Не относятся' },
-  ];
-
-  const kpiCards = [
-    {
-      label: 'Требуют внимания',
-      value: publications.filter(
-        (p) => p.decision === 'relevant' || p.decision === 'needs_review',
-      ).length,
-      icon: AlertTriangle,
-      color: '#F59E0B',
-      bg: 'rgba(245, 158, 11, 0.1)',
-    },
-    {
-      label: 'Релевантных',
-      value: publications.filter((p) => p.decision === 'relevant').length,
-      icon: CheckCircle2,
-      color: '#10B981',
-      bg: 'rgba(16, 185, 129, 0.1)',
-    },
-    {
-      label: 'Обработка',
-      value: publications.filter((p) => p.processing_status === 'pending').length,
-      icon: Loader2,
-      color: '#7C5CFC',
-      bg: 'rgba(124, 92, 252, 0.1)',
-    },
-    {
-      label: 'Всего',
-      value: publications.length,
-      icon: FileText,
-      color: '#1E1B4B',
-      bg: 'rgba(30, 27, 75, 0.1)',
-    },
-  ];
-
-  const pillClass = (active: boolean) =>
-    active
-      ? 'bg-primary text-white rounded-full cursor-pointer transition-colors duration-150'
-      : 'bg-white/40 text-main rounded-full cursor-pointer transition-colors duration-150 hover:bg-white/60';
-
-  const pillStyle = (active: boolean): React.CSSProperties => ({
-    padding: '8px 16px',
-    fontSize: '14px',
-    fontWeight: 500,
-    boxShadow: active ? '0 4px 12px rgba(124, 92, 252, 0.35)' : 'none',
-  });
-
-  const kpiGlassStyle: React.CSSProperties = {
-    padding: '18px 20px',
-    backgroundColor: 'rgba(255, 255, 255, 0.3)',
-    borderTop: '1px solid rgba(255, 255, 255, 0.7)',
-    backdropFilter: 'blur(24px) saturate(1.3)',
-    WebkitBackdropFilter: 'blur(24px) saturate(1.3)',
-  };
-
-  return (
-    <>
-      <BackgroundBlobs />
-
-      <div className="max-w-5xl mx-auto px-6 py-8">
-        {/* Шапка — одна строка, две колонки */}
-        <header className="pb-4 mb-5 border-b border-white/30">
-          <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
-            {/* Левая колонка: логотип + заголовок */}
-            <div className="flex items-center gap-3">
-              <div
-                className="flex items-center justify-center rounded-2xl"
-                style={{
-                  width: '44px',
-                  height: '44px',
-                  background: 'linear-gradient(135deg, #7C5CFC, #1E1B4B)',
-                  flexShrink: 0,
-                }}
-              >
-                <Radar size={24} color="white" />
-              </div>
-              <div className="flex flex-col">
-                <h1
-                  className="text-dark font-bold"
-                  style={{ fontSize: '26px', lineHeight: 1.2 }}
-                >
-                  Регуляторный радар
-                </h1>
-                <p className="text-secondary" style={{ fontSize: '12px' }}>
-                  {isDemo() ? 'Учебные публикации и статусы источников' : 'Мониторинг нормативных публикаций'}
-                </p>
-              </div>
-            </div>
-
-            {/* Правая колонка: кнопка «Регламент» + индикаторы источников */}
-            <div className="flex flex-col items-start sm:items-end gap-2">
-              <Link
-                to="/regulations"
-                className="glass-button-secondary inline-flex items-center gap-2"
-                style={{ fontSize: '13px', flexShrink: 0 }}
-              >
-                <BookOpen size={14} />
-                Регламент
-              </Link>
-
-              <Link to="/monitoring" className="glass-button-secondary text-sm">Настройки и уведомления</Link>
-              {sourceError && <p role="alert" className="text-error text-sm">Источники: {sourceError}</p>}
-              {sources.length > 0 && (
-                <div
-                  className="flex gap-2 flex-wrap sm:justify-end"
-                  style={{ maxWidth: '100%' }}
-                >
-                  {sources.map((src) => (
-                    <SourceIndicator
-                      key={src.source}
-                      sourceName={src.source_name}
-                      status={src}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </header>
-
-        {!isDemo() && <div className="mb-4 flex flex-wrap gap-2 items-center">
-          <button className="glass-button-secondary" onClick={refresh}>Обновить</button>
-          <button className="glass-button-primary" disabled={collecting} onClick={collect}>{collecting ? 'Сбор…' : 'Запустить сбор'}</button>
-          {collectMessage && <span role="status" className="text-sm">{collectMessage}</span>}
-        </div>}
-        {error && <p role="alert" className="glass-card text-error mb-4">Лента недоступна: {error}. {publications.length ? 'Показаны последние полученные данные.' : ''}</p>}
-        {/* KPI-панель */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-          {kpiCards.map((kpi, i) => (
-            <div
-              key={kpi.label}
-              className="glass-card animate-card-in flex items-center gap-3"
-              style={{ ...kpiGlassStyle, animationDelay: `${i * 0.06}s` }}
-            >
-              <div
-                className="flex items-center justify-center rounded-full"
-                style={{ width: '40px', height: '40px', background: kpi.bg, flexShrink: 0 }}
-              >
-                <kpi.icon
-                  size={20}
-                  style={{ color: kpi.color }}
-                  className={kpi.label === 'Обработка' ? 'animate-spin' : ''}
-                />
-              </div>
-              <div className="flex flex-col">
-                <span className="text-dark font-bold" style={{ fontSize: '26px', lineHeight: 1.1 }}>
-                  {kpi.value}
-                </span>
-                <span className="text-secondary" style={{ fontSize: '12px' }}>
-                  {kpi.label}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Кнопка скачивания сводки за период */}
-        <div className="mb-6">
-          <ReportButton publications={publications} />
-        </div>
-
-        {/* Фильтры по источнику */}
-        <div className="mb-4">
-          <p
-            className="text-secondary uppercase tracking-wide"
-            style={{ fontSize: '11px', marginBottom: '8px' }}
-          >
-            Источник
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {sourceButtons.map((btn) => (
-              <button
-                key={btn.value}
-                onClick={() => setSourceFilter(btn.value)}
-                aria-pressed={sourceFilter === btn.value}
-                className={pillClass(sourceFilter === btn.value)}
-                style={pillStyle(sourceFilter === btn.value)}
-              >
-                {btn.label}
-              </button>
-            ))}
+  const sourceButtons: { value: SourceFilter; label: string }[] = [{value:'all',label:'Все'}, {value:'cbr',label:'Банк России'}, {value:'pravo',label:'Официальное опубликование'}];
+  const statusButtons: { value: StatusFilter; label: string }[] = [{value:'all',label:'Все'}, {value:'attention',label:'Требуют внимания'}, {value:'checked',label:'Не относятся'}];
+  return <main className="page feed">
+    <header className="page-heading">
+      <div><h1>Лента публикаций</h1><p>Изменения законодательства и их связь с внутренними регламентами</p></div>
+      {!isDemo() && <div className="actions">
+        <button className="glass-button-secondary" onClick={refresh}><RefreshCw size={16}/>Обновить</button>
+        <button className="glass-button-primary" disabled={collecting} onClick={collect}><Play size={16}/>{collecting ? 'Сбор…' : 'Запустить сбор'}</button>
+      </div>}
+    </header>
+    {collectMessage && <p role="status" className="notice">{collectMessage}</p>}
+    {error && <p role="alert" className="notice text-error">Лента недоступна: {error}. {publications.length ? 'Показаны последние полученные данные.' : ''}</p>}
+    <section className="kpi-strip" aria-label="Сводка по публикациям">
+      {kpis.map(k => <div className={'kpi' + (k.emphasis ? ' kpi-emphasis' : '')} key={k.label}><span>{k.label}</span><strong>{loading ? '—' : k.value}</strong>{k.emphasis && <span className="kpi-caption">Релевантные и ожидающие проверки</span>}</div>)}
+    </section>
+    <div className="feed-grid">
+      <section className="document-list panel" aria-label="Публикации">
+        <div className="list-heading"><h2>Документы</h2><span className="count">{filtered.length} из {publications.length}</span></div>
+        <div className="list-tools">
+          <label className="search-field"><Search size={16}/><input value={search} onChange={e=>setSearch(e.target.value)} type="search" placeholder="Поиск по публикациям" aria-label="Поиск по публикациям"/></label>
+          <div className="filters">
+            <div className="filter-group"><span>Источник</span><div role="group" aria-label="Источник" className="filter-buttons">{sourceButtons.map(b=><button key={b.value} aria-pressed={sourceFilter===b.value} onClick={()=>setSourceFilter(b.value)}>{b.label}</button>)}</div></div>
+            <div className="filter-group"><span>Статус</span><div role="group" aria-label="Статус" className="filter-buttons">{statusButtons.map(b=><button key={b.value} aria-pressed={statusFilter===b.value} onClick={()=>setStatusFilter(b.value)}>{b.label}</button>)}</div></div>
           </div>
         </div>
-
-        {/* Фильтры по статусу */}
-        <div>
-          <p
-            className="text-secondary uppercase tracking-wide"
-            style={{ fontSize: '11px', marginBottom: '8px' }}
-          >
-            Статус
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {statusButtons.map((btn) => (
-              <button
-                key={btn.value}
-                onClick={() => setStatusFilter(btn.value)}
-                aria-pressed={statusFilter === btn.value}
-                className={pillClass(statusFilter === btn.value)}
-                style={pillStyle(statusFilter === btn.value)}
-              >
-                {btn.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Список публикаций */}
-        <div className="mt-6 space-y-4">
-          {loading ? <p role="status" className="glass-card">Загрузка публикаций…</p> : error && !publications.length ? null : filtered.length === 0 ? (
-            <p className="text-secondary text-center" style={{ padding: '48px 0' }}>
-              Нет публикаций по выбранным фильтрам
-            </p>
-          ) : (
-            filtered.map((pub, i) => (
-              <div
-                key={pub.id}
-                className="animate-card-in"
-                style={{ animationDelay: `${i * 0.08}s` }}
-              >
-                <PublicationCard publication={pub} />
-              </div>
-            ))
-          )}
-        </div>
-      </div>
-    </>
-  );
+        <div className="document-table-head"><span>Публикация</span><span>Статус</span></div>
+        {loading ? <p className="empty-state" role="status">Загрузка публикаций…</p> : error && !publications.length ? <p className="empty-state">Не удалось загрузить документы</p> : filtered.length === 0 ? <p className="empty-state">Нет публикаций по выбранным фильтрам</p> : filtered.map(pub=><PublicationCard key={pub.id} publication={pub}/>)}
+      </section>
+      <aside className="feed-rail">
+        <section className="panel source-panel"><div className="panel-heading"><h2>Источники</h2><span className="count">{sources.length}</span></div>
+          {sourceError && <p role="alert" className="notice text-error">{sourceError}</p>}
+          {!sources.length && !sourceError && <p className="muted">Нет данных о состоянии источников</p>}
+          {sources.map(src=><SourceIndicator key={src.source} sourceName={src.source_name} status={src}/>)}
+        </section>
+        <ReportButton publications={publications}/>
+      </aside>
+    </div>
+  </main>;
 }
