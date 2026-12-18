@@ -7,6 +7,7 @@ import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
 import { isDemo } from '../utils/apiClient';
 import { buildReportMarkdown } from '../utils/report';
+import { downloadDocx, printReport } from '../utils/reportExport';
 
 type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
@@ -47,22 +48,15 @@ export default function DetailPage() {
     ? 'info'
     : 'neutral';
 
-  const handleDownloadSingle = () => {
+  const handleDownloadSingle = (format: 'docx' | 'pdf') => {
     const markdown = buildReportMarkdown(
       [publication],
       publication.published_on,
       publication.published_on,
       isDemo(),
     );
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `reg-radar-${publication.id}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    if (format === 'pdf') printReport(markdown);
+    else downloadDocx(markdown, `reg-radar-${publication.id}`);
   };
 
   return (
@@ -160,7 +154,7 @@ export default function DetailPage() {
 
       {/* Кнопка скачивания сводки по одному документу */}
       <button
-        onClick={handleDownloadSingle}
+        onClick={() => handleDownloadSingle('docx')}
         style={{
           marginTop: '16px',
           display: 'inline-flex',
@@ -188,7 +182,14 @@ export default function DetailPage() {
         }}
       >
         <Download size={16} />
-        Скачать сводку по этому документу
+        Скачать сводку по документу (Word)
+      </button>
+      <button
+        onClick={() => handleDownloadSingle('pdf')}
+        className="glass-button-secondary"
+        style={{ marginTop: '8px', width: '100%' }}
+      >
+        Печать / сохранить PDF
       </button>
 
       {/* Спец-блок: нужна проверка */}

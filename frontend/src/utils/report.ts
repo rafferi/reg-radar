@@ -59,6 +59,8 @@ ${demo ? 'Учебные данные.' : 'Данные приложения.'}
     lines.push(`- **Дата публикации:** ${formatDate(p.published_on)}`);
     lines.push(`- **Редакция:** ${p.revision}`);
     lines.push(`- **Статус:** ${getStatusLabel(p)}`);
+    lines.push(`- **Версия регламента:** ${p.regulation_version || "—"}`);
+    if (p.topic) lines.push(`- **Тема:** ${p.topic}`);
     lines.push(`- **Ссылка:** ${p.source_url}`);
     lines.push('');
 

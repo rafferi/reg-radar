@@ -3,6 +3,7 @@ import { Download, Calendar, CheckCircle2 } from 'lucide-react';
 import type { Publication } from '../types/api';
 import { api, errorText, isDemo } from '../utils/apiClient';
 import { buildReportMarkdown } from '../utils/report';
+import { downloadDocx, printReport } from '../utils/reportExport';
 
 interface ReportButtonProps {
   publications: Publication[];
@@ -52,19 +53,16 @@ export default function ReportButton({ publications }: ReportButtonProps) {
     (p) => p.from === fromDate && p.to === toDate,
   );
 
-  const handleDownload = async () => {
+  const handleDownload = async (format: 'docx' | 'pdf') => {
     if (!validRange) return;
     setBusy(true); setError(''); setDownloaded(false);
     try {
-    const blob = isDemo() ? new Blob([buildReportMarkdown(publications, fromDate, toDate)], { type: 'text/markdown;charset=utf-8' }) : await api.report(fromDate, toDate);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `reg-radar-сводка-${fromDate}-${toDate}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+      const markdown = isDemo() ? buildReportMarkdown(publications, fromDate, toDate) : await (await api.report(fromDate, toDate)).text();
+      if (format === 'pdf') {
+        printReport(markdown);
+      } else {
+        downloadDocx(markdown, `reg-radar-${fromDate}-${toDate}`);
+      }
 
     setDownloaded(true);
     setTimeout(() => setDownloaded(false), 3000);
@@ -154,13 +152,22 @@ export default function ReportButton({ publications }: ReportButtonProps) {
 
       {/* Кнопка скачивания */}
       <button
-        onClick={handleDownload}
+        onClick={() => handleDownload('docx')}
         disabled={!validRange || busy}
         className="glass-button-primary inline-flex items-center justify-center gap-2"
         style={{ marginTop: '12px', width: '100%' }}
       >
         <Download size={16} />
-        {busy ? 'Загрузка…' : 'Скачать сводку (Markdown)'}
+        {busy ? 'Загрузка…' : 'Скачать сводку (Word)'}
+      </button>
+
+      <button
+        onClick={() => handleDownload('pdf')}
+        disabled={!validRange || busy}
+        className="glass-button-secondary"
+        style={{ marginTop: '8px', width: '100%' }}
+      >
+        Печать / сохранить PDF
       </button>
 
       {/* Сообщение об успехе */}
