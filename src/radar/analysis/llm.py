@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import json
-import os
 import threading
 from typing import Any, Protocol, TypeVar
 
@@ -17,6 +16,7 @@ from gigachat import GigaChat
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
+from radar.core.config import Settings
 from radar.analysis.schemas import ClassificationDraft, MappingDraft
 
 DEFAULT_GIGACHAT_MODEL = "GigaChat-2"
@@ -65,12 +65,13 @@ class GigaChatLLM:
         timeout: float = 60.0,
         client: Any | None = None,
     ) -> None:
-        self._credentials = credentials if credentials is not None else os.getenv("GIGACHAT_CREDENTIALS")
-        self._scope = scope or os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")
-        self._model = (model or os.getenv("GIGACHAT_MODEL") or DEFAULT_GIGACHAT_MODEL).strip()
+        settings = Settings()
+        self._credentials = credentials if credentials is not None else settings.credentials
+        self._scope = scope or settings.gigachat_scope
+        self._model = (model or settings.gigachat_model or DEFAULT_GIGACHAT_MODEL).strip()
         if not self._model:
             raise ValueError("Название модели GigaChat не должно быть пустым.")
-        env_ca = os.getenv("GIGACHAT_CA_BUNDLE_FILE") or None
+        env_ca = settings.gigachat_ca_bundle_file or None
         self._ca_bundle_file = ca_bundle_file if ca_bundle_file is not None else env_ca
         self._verify_ssl_certs = verify_ssl_certs
         if not (0.0 <= temperature <= 2.0):

@@ -11,8 +11,8 @@ from uuid import uuid4
 
 from radar.ingest.base import SourceFetchError
 from radar.ingest.cbr import CbrAdapter
-from radar.ingest.pravo import PravoAdapter
 from radar.ingest.service import IngestService
+from radar.ingest.stand_pravo import PravoAdapter
 from radar.ingest.storage import FileArtifactStore, PublicationRepository
 
 _MOSCOW = timezone(timedelta(hours=3))

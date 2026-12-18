@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from radar.ingest import pravo, stand
+from radar.ingest import stand, stand_pravo as pravo
 from radar.ingest.base import SourceFetchError
 from radar.ingest.cbr import CbrAdapter
 

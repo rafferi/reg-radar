@@ -1,0 +1,43 @@
+{
+  "sources": [
+    {
+      "id": "cbr-33021",
+      "title": "Пилотный сбор оперативных данных о кредитовании: первые итоги",
+      "url": "https://www.cbr.ru/press/event?id=33021"
+    },
+    {
+      "id": "cbr-28000",
+      "title": "Совершенствование сбора отчетности кредитных организаций: доклад для общественных консультаций",
+      "url": "https://www.cbr.ru/press/event/?id=28000"
+    }
+  ],
+  "synthetic": [
+    {
+      "publication_id": "test-1",
+      "title": "Выгрузка по корпоративным кредитам",
+      "source": "training",
+      "source_url": "https://example.org/1",
+      "text": "Для участников пилота выгрузка данных по корпоративным кредитам формируется после каждого изменения сведений в договоре.",
+      "extraction_status": "ok",
+      "extraction_error": null
+    },
+    {
+      "publication_id": "test-2",
+      "title": "Отчётность негосударственных пенсионных фондов",
+      "source": "training",
+      "source_url": "https://example.org/2",
+      "text": "Изменён порядок представления сведений исключительно негосударственными пенсионными фондами.",
+      "extraction_status": "ok",
+      "extraction_error": null
+    },
+    {
+      "publication_id": "test-3",
+      "title": "Недоступное приложение к письму",
+      "source": "training",
+      "source_url": "https://example.org/3",
+      "text": "",
+      "extraction_status": "needs_review",
+      "extraction_error": "У PDF отсутствует текстовый слой"
+    }
+  ]
+}
