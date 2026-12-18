@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { FormEvent } from 'react';
 import { BookOpen, Upload, CheckCircle2 } from 'lucide-react';
 import type { useRegulations } from '../hooks/useRegulations';
+import { api, errorText, isDemo } from '../utils/apiClient';
 import Badge from '../components/Badge';
 import BackgroundBlobs from '../components/BackgroundBlobs';
 import { formatDate } from '../utils/format';
@@ -32,21 +33,38 @@ export default function RegulationsPage({
 }: {
   regulations: ReturnType<typeof useRegulations>;
 }) {
-  const { versions, activeVersion, uploadMarkdown, activateVersion } = regulations;
+  const { versions, activeVersion, uploadMarkdown, activateVersion, loading, error: listError } = regulations;
+  const demo = isDemo();
   const [params, setParams] = useSearchParams();
   const requestedVersion = params.get('version');
   const requestedClause = params.get('clause');
-  const viewedVersion = requestedVersion === null
+  const listedVersion = requestedVersion === null
     ? activeVersion
     : versions.find((entry) => entry.version === requestedVersion);
+  const versionId = requestedVersion ?? activeVersion?.version;
+  const versionStatus = listedVersion?.status;
+  const [detail, setDetail] = useState<RegulationVersion>();
+  const [detailError, setDetailError] = useState('');
+  const [detailLoading, setDetailLoading] = useState(false);
+  useEffect(() => {
+    if (demo || !versionId) return;
+    let alive = true;
+    setDetail(undefined); setDetailError(''); setDetailLoading(true);
+    api.regulation(versionId).then(v => { if (alive) setDetail(v); })
+      .catch(e => { if (alive) setDetailError(errorText(e)); })
+      .finally(() => { if (alive) setDetailLoading(false); });
+    return () => { alive = false; };
+  }, [demo, versionId, versionStatus]);
+  const viewedVersion = demo ? listedVersion : detail?.version === versionId ? detail : undefined;
   const viewedClauses = viewedVersion?.clauses ?? [];
   const targetClause = viewedClauses.find((clause) => clause.clause_id === requestedClause);
 
-  const [name, setName] = useState('Учебный регламент финансовой отчётности');
-  const [version, setVersion] = useState('training-v3');
+  const [name, setName] = useState(demo ? 'Учебный регламент финансовой отчётности' : '');
+  const [version, setVersion] = useState(demo ? 'training-v3' : '');
   const [markdown, setMarkdown] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
 
   useEffect(() => {
@@ -55,7 +73,7 @@ export default function RegulationsPage({
     document.getElementById(target)?.scrollIntoView();
   }, [requestedVersion, requestedClause, targetClause]);
 
-  const handleUpload = (event: FormEvent<HTMLFormElement>) => {
+  const handleUpload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setNotice(null);
     setError(null);
@@ -66,12 +84,13 @@ export default function RegulationsPage({
       return;
     }
     try {
-      uploadMarkdown(cleanName, markdown, cleanVersion);
+      setUploading(true);
+      const uploaded = await uploadMarkdown(cleanName, markdown, cleanVersion);
       setParams({});
-      setNotice('Регламент загружен. Активная версия: ' + cleanVersion);
+      setNotice(uploaded.is_active ? 'Активная версия: ' + cleanVersion : 'Версия ' + cleanVersion + ' принята. Статус: ' + uploaded.status);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Не удалось загрузить регламент.');
-    }
+    } finally { setUploading(false); }
   };
 
   const inputStyle: React.CSSProperties = {
@@ -102,11 +121,11 @@ export default function RegulationsPage({
         <div className="flex items-center gap-3" style={{ marginBottom: '8px' }}>
           <BookOpen size={24} className="text-primary" />
           <h1 className="text-dark font-bold" style={{ fontSize: '26px' }}>
-            Учебный регламент
+            {demo ? 'Учебный регламент' : 'Регламенты'}
           </h1>
         </div>
         <p className="text-secondary" style={{ fontSize: '14px', marginBottom: '24px' }}>
-          Учебный режим. Версии, загруженные в этой вкладке, доступны до её перезагрузки.
+          {demo ? 'Учебный режим. Версии доступны до перезагрузки.' : 'Загрузка Markdown на сервер и история версий.'}
         </p>
 
         {/* Блок загрузки */}
@@ -168,12 +187,12 @@ export default function RegulationsPage({
 
           <button
             type="submit"
-            disabled={readingFile}
+            disabled={readingFile || uploading}
             className="glass-button-primary inline-flex items-center justify-center gap-2"
             style={{ width: '100%' }}
           >
             <Upload size={16} />
-            Загрузить регламент
+            {uploading ? 'Загрузка…' : 'Загрузить регламент'}
           </button>
 
           {notice && (
@@ -192,6 +211,9 @@ export default function RegulationsPage({
           <h2 className="text-dark font-semibold" style={{ fontSize: '18px', marginBottom: '12px' }}>
             Версии регламента
           </h2>
+          {loading && <p role="status">Загрузка версий…</p>}
+          {listError && <p role="alert" className="text-error">{listError}</p>}
+          {!loading && !listError && !versions.length && <p>Регламентов пока нет.</p>}
           <div className="space-y-3">
             {versions.map((v) => {
               const badge = getStatusBadge(v.status);
@@ -219,7 +241,7 @@ export default function RegulationsPage({
                         Текущая версия
                       </span>
                     </div>
-                  ) : v.status === 'inactive' ? (
+                  ) : demo && v.status === 'inactive' ? (
                     <button
                       onClick={() => {
                         activateVersion(v.version);
@@ -251,6 +273,7 @@ export default function RegulationsPage({
                       Сделать активной
                     </button>
                   ) : null}
+                  {v.error_message && <p role="alert" className="text-error">{v.error_message}</p>}
                   <Link
                     to={'/regulations?' + new URLSearchParams({ version: v.version })}
                     className="block text-main underline mt-3"
@@ -264,7 +287,7 @@ export default function RegulationsPage({
         </div>
 
         {/* Пункты выбранной версии или активной версии по умолчанию */}
-        {viewedVersion ? (
+        {detailLoading ? <p role="status">Загрузка пунктов…</p> : detailError ? <p role="alert" className="text-error">{detailError}</p> : viewedVersion ? (
           <div id="regulation-clauses">
             <h2
               className="text-dark font-semibold"

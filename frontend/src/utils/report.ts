@@ -20,6 +20,7 @@ export function buildReportMarkdown(
   publications: Publication[],
   fromDate: string,
   toDate: string,
+  demo = true,
 ): string {
   const filtered = publications.filter(
     (p) => p.published_on >= fromDate && p.published_on <= toDate,
@@ -28,7 +29,7 @@ export function buildReportMarkdown(
   if (filtered.length === 0) {
     return `# Сводка регуляторного радара
 
-Учебные данные.
+${demo ? 'Учебные данные.' : 'Данные приложения.'}
 
 Нет публикаций за выбранный период (${formatDate(fromDate)} — ${formatDate(toDate)}).`;
   }
@@ -40,7 +41,7 @@ export function buildReportMarkdown(
   const lines: string[] = [];
   lines.push('# Сводка регуляторного радара');
   lines.push('');
-  lines.push('Учебные данные.');
+  lines.push(demo ? 'Учебные данные.' : 'Данные приложения.');
   lines.push('');
   lines.push(`## Период: ${formatDate(fromDate)} — ${formatDate(toDate)}`);
   lines.push('');
@@ -61,6 +62,7 @@ export function buildReportMarkdown(
     lines.push(`- **Ссылка:** ${p.source_url}`);
     lines.push('');
 
+    if (p.reason) lines.push('**Причина:** ' + p.reason, '');
     if (p.summary) {
       lines.push(`**Резюме:** ${p.summary}`);
       lines.push('');

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { api, errorText, isDemo } from '../utils/apiClient';
 import type { RegulationVersion, RegulationClause } from '../types/api';
 import { mockRegulationVersions, mockClauses } from '../data/mockRegulation';
 
@@ -36,14 +37,39 @@ function parseDemoClauses(markdown: string): RegulationClause[] {
 
 export function useRegulations() {
   const [versions, setVersions] = useState<RegulationVersion[]>(() =>
-    mockRegulationVersions.map((version) => ({
+    isDemo() ? mockRegulationVersions.map((version) => ({
       ...version,
       clauses: mockClauses[version.version],
-    })),
+    })) : [],
   );
+  const demo = isDemo();
+  const [loading, setLoading] = useState(!demo);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (demo) return;
+    let alive = true;
+    let busy = false;
+    const refresh = async () => {
+      if (busy) return;
+      busy = true;
+      try { const result = await api.regulations(); if (alive) { setVersions(result); setError(''); } }
+      catch (e) { if (alive) setError(errorText(e)); }
+      finally { busy = false; if (alive) setLoading(false); }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 10000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [demo]);
   const activeVersion = versions.find((version) => version.is_active);
 
-  const uploadMarkdown = (name: string, markdown: string, version: string): void => {
+  const uploadMarkdown = async (name: string, markdown: string, version: string): Promise<RegulationVersion> => {
+    if (!markdown.trim()) throw new Error('Добавьте текст регламента.');
+    if (!demo) {
+      const uploaded = await api.upload(name, version, markdown);
+      setVersions(previous => [uploaded, ...previous.filter(v => v.version !== uploaded.version).map(v =>
+        uploaded.is_active && v.is_active ? { ...v, is_active: false, status: 'inactive' as const } : v)]);
+      return uploaded;
+    }
     if (versions.some((existing) => existing.version === version)) {
       throw new Error('Такая версия уже существует. Укажите другой номер версии.');
     }
@@ -65,6 +91,7 @@ export function useRegulations() {
         entry.is_active ? { ...entry, is_active: false, status: 'inactive' as const } : entry,
       ),
     ]);
+    return newVersion;
   };
 
   const activateVersion = (version: string): void => {
@@ -80,5 +107,5 @@ export function useRegulations() {
     });
   };
 
-  return { versions, activeVersion, uploadMarkdown, activateVersion };
+  return { versions, activeVersion, uploadMarkdown, activateVersion, loading, error };
 }

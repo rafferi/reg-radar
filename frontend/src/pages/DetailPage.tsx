@@ -1,31 +1,32 @@
 import { useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { ExternalLink, AlertTriangle, AlertCircle, Sparkles, BookOpen, Download } from 'lucide-react';
-import { usePublications } from '../hooks/usePublications';
+import { usePublication } from '../hooks/usePublications';
 import MatchItem from '../components/MatchItem';
 import Badge from '../components/Badge';
 import { formatDate, getDecisionBadge } from '../utils/format';
+import { isDemo } from '../utils/apiClient';
 import { buildReportMarkdown } from '../utils/report';
 
 type BadgeVariant = 'success' | 'warning' | 'error' | 'neutral' | 'info';
 
 export default function DetailPage() {
   const { id } = useParams<{ id: string }>();
-  const { getPublication } = usePublications();
+  const [params] = useSearchParams();
+  const { publication, loading, error } = usePublication(id, params.get('revision') ?? undefined, params.get('regulation_version') ?? undefined);
 
   // Автоскролл вверх при открытии/смене публикации
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [id]);
 
-  const publication = id ? getPublication(id) : undefined;
 
   if (!publication) {
     return (
       <div className="max-w-4xl mx-auto px-6 py-8">
         <div className="glass-card text-center" style={{ padding: '48px 24px' }}>
           <p className="text-main font-medium" style={{ fontSize: '18px', marginBottom: '16px' }}>
-            Публикация не найдена
+{loading ? 'Загрузка публикации…' : error || 'Публикация не найдена'}
           </p>
           <Link to="/" className="glass-button-secondary">
             ← Назад к ленте
@@ -51,6 +52,7 @@ export default function DetailPage() {
       [publication],
       publication.published_on,
       publication.published_on,
+      isDemo(),
     );
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -95,7 +97,8 @@ export default function DetailPage() {
         <h1 className="text-dark font-bold" style={{ fontSize: '26px', marginBottom: '12px' }}>
           {publication.title}
         </h1>
-        <p className="text-main mb-3">Учебный пример</p>
+        {isDemo() && <p className="text-main mb-3">Учебный пример</p>}
+        {error && <p role="alert" className="text-error">{error}</p>}
 
         <div className="flex flex-wrap items-center gap-3" style={{ marginBottom: '16px' }}>
           <span className="text-secondary" style={{ fontSize: '14px' }}>
@@ -107,7 +110,7 @@ export default function DetailPage() {
           </span>
           <span className="text-secondary">·</span>
           <span className="text-secondary" style={{ fontSize: '14px' }}>
-            Регламент: {publication.regulation_version}
+            Регламент: {publication.regulation_version || 'нет данных'}
           </span>
           <span className="text-secondary">·</span>
           <Badge variant={variant} label={badge.label} />
@@ -125,10 +128,12 @@ export default function DetailPage() {
           className="glass-button-primary inline-flex items-center gap-2"
         >
           <ExternalLink size={16} />
-          Открыть учебную ссылку
+          {isDemo() ? 'Открыть учебную ссылку' : 'Открыть оригинал'}
         </a>
       </div>
 
+      {publication.topic && <p className="glass-card mb-3">Тема: {publication.topic}</p>}
+      {publication.reason && <p className="glass-card mb-3">Причина решения: {publication.reason}</p>}
       {/* Резюме */}
       {publication.summary && (
         <div style={{ marginTop: '24px' }}>
@@ -215,7 +220,7 @@ export default function DetailPage() {
             style={{ width: '24px', height: '24px', flexShrink: 0 }}
           />
           <p className="text-secondary" style={{ fontSize: '14px' }}>
-            В этом учебном примере обработка ещё не завершена.
+            Обработка ещё не завершена.
           </p>
         </div>
       )}
@@ -232,7 +237,7 @@ export default function DetailPage() {
               Ошибка обработки
             </p>
             <p className="text-secondary" style={{ fontSize: '14px' }}>
-              {publication.summary || 'Модель недоступна. Попробуйте позже.'}
+              {publication.reason || publication.summary || 'Модель недоступна. Попробуйте позже.'}
             </p>
           </div>
         </div>
@@ -249,7 +254,7 @@ export default function DetailPage() {
               </h2>
             </div>
             <p className="text-secondary" style={{ fontSize: '12px' }}>
-              Регламент: {publication.regulation_version}
+              Регламент: {publication.regulation_version || 'нет данных'}
             </p>
           </div>
 
@@ -258,7 +263,7 @@ export default function DetailPage() {
               <MatchItem
                 key={`${match.clause_id}-${index}`}
                 match={match}
-                regulationVersion={publication.regulation_version}
+                regulationVersion={publication.regulation_version || 'нет данных'}
               />
             ))}
           </div>
