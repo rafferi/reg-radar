@@ -3,7 +3,8 @@ import type { Decision, ProcessingStatus } from '../types/api';
 /**
  * Преобразует ISO дату "2026-12-01" в формат "01.12.2026"
  */
-export function formatDate(isoDate: string): string {
+export function formatDate(isoDate: string | null): string {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return "нет даты";
   const [year, month, day] = isoDate.split('-');
   return `${day}.${month}.${year}`;
 }
@@ -25,7 +26,8 @@ export function formatDateTime(isoDateTime: string): string {
  * Преобразует ISO datetime в относительное время на русском:
  * "1 час назад", "5 минут назад", "2 дня назад"
  */
-export function formatRelativeTime(isoDateTime: string): string {
+export function formatRelativeTime(isoDateTime: string | null): string {
+  if (!isoDateTime || !Number.isFinite(Date.parse(isoDateTime))) return "нет данных";
   const now = Date.now();
   const then = new Date(isoDateTime).getTime();
   const diffMs = then - now;

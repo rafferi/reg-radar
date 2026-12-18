@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, Calendar, CheckCircle2 } from 'lucide-react';
 import type { Publication } from '../types/api';
+import { api, errorText, isDemo } from '../utils/apiClient';
 import { buildReportMarkdown } from '../utils/report';
 
 interface ReportButtonProps {
@@ -34,8 +35,10 @@ export default function ReportButton({ publications }: ReportButtonProps) {
   const [toDate, setToDate] = useState<string>(toISODate(todayDate));
   const [downloaded, setDownloaded] = useState<boolean>(false);
 
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   const todayISO = toISODate(todayDate);
-  const allDates = publications.map((publication) => publication.published_on).sort();
+  const allDates = publications.map((publication) => publication.published_on).filter(Boolean).sort();
   const validRange = Boolean(fromDate && toDate && fromDate <= toDate);
 
   const presets = [
@@ -49,10 +52,11 @@ export default function ReportButton({ publications }: ReportButtonProps) {
     (p) => p.from === fromDate && p.to === toDate,
   );
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     if (!validRange) return;
-    const markdown = buildReportMarkdown(publications, fromDate, toDate);
-    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    setBusy(true); setError(''); setDownloaded(false);
+    try {
+    const blob = isDemo() ? new Blob([buildReportMarkdown(publications, fromDate, toDate)], { type: 'text/markdown;charset=utf-8' }) : await api.report(fromDate, toDate);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -64,6 +68,7 @@ export default function ReportButton({ publications }: ReportButtonProps) {
 
     setDownloaded(true);
     setTimeout(() => setDownloaded(false), 3000);
+    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 
   return (
@@ -150,15 +155,16 @@ export default function ReportButton({ publications }: ReportButtonProps) {
       {/* Кнопка скачивания */}
       <button
         onClick={handleDownload}
-        disabled={!validRange}
+        disabled={!validRange || busy}
         className="glass-button-primary inline-flex items-center justify-center gap-2"
         style={{ marginTop: '12px', width: '100%' }}
       >
         <Download size={16} />
-        Скачать сводку (Markdown)
+        {busy ? 'Загрузка…' : 'Скачать сводку (Markdown)'}
       </button>
 
       {/* Сообщение об успехе */}
+      {error && <p role="alert" className="text-error mt-2">{error}</p>}
       {downloaded && (
         <div role="status" className="flex items-center gap-2" style={{ marginTop: '12px' }}>
           <CheckCircle2 size={16} className="text-success" />

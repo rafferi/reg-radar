@@ -6,13 +6,29 @@ import PublicationCard from '../components/PublicationCard';
 import SourceIndicator from '../components/SourceIndicator';
 import BackgroundBlobs from '../components/BackgroundBlobs';
 import ReportButton from '../components/ReportButton';
+import { api, errorText, isDemo } from '../utils/apiClient';
 import type { Publication } from '../types/api';
 
 type SourceFilter = 'all' | 'cbr' | 'pravo';
 type StatusFilter = 'all' | 'attention' | 'checked';
 
 export default function FeedPage() {
-  const { publications, sources } = usePublications();
+  const { publications, sources, loading, error, sourceError, refresh } = usePublications();
+  const [collecting, setCollecting] = useState(false);
+  const [collectMessage, setCollectMessage] = useState('');
+  const collect = async () => {
+    setCollecting(true); setCollectMessage('');
+    try {
+      let job = await api.collect();
+      for (let i = 0; i < 40 && ['pending', 'running'].includes(job.status); i++) {
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        job = await api.job(job.job_id);
+      }
+      setCollectMessage(job.status === 'completed' ? 'Сбор завершён' : job.status === 'failed' ? (job.error || 'Ошибка сбора') : 'Сбор продолжается на сервере');
+      refresh();
+    } catch (e) { setCollectMessage(errorText(e)); }
+    finally { setCollecting(false); }
+  };
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
@@ -121,7 +137,7 @@ export default function FeedPage() {
                   Регуляторный радар
                 </h1>
                 <p className="text-secondary" style={{ fontSize: '12px' }}>
-                  Учебные публикации и статусы источников
+                  {isDemo() ? 'Учебные публикации и статусы источников' : 'Мониторинг нормативных публикаций'}
                 </p>
               </div>
             </div>
@@ -137,6 +153,8 @@ export default function FeedPage() {
                 Регламент
               </Link>
 
+              <Link to="/monitoring" className="glass-button-secondary text-sm">Настройки и уведомления</Link>
+              {sourceError && <p role="alert" className="text-error text-sm">Источники: {sourceError}</p>}
               {sources.length > 0 && (
                 <div
                   className="flex gap-2 flex-wrap sm:justify-end"
@@ -155,6 +173,12 @@ export default function FeedPage() {
           </div>
         </header>
 
+        {!isDemo() && <div className="mb-4 flex flex-wrap gap-2 items-center">
+          <button className="glass-button-secondary" onClick={refresh}>Обновить</button>
+          <button className="glass-button-primary" disabled={collecting} onClick={collect}>{collecting ? 'Сбор…' : 'Запустить сбор'}</button>
+          {collectMessage && <span role="status" className="text-sm">{collectMessage}</span>}
+        </div>}
+        {error && <p role="alert" className="glass-card text-error mb-4">Лента недоступна: {error}. {publications.length ? 'Показаны последние полученные данные.' : ''}</p>}
         {/* KPI-панель */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
           {kpiCards.map((kpi, i) => (
@@ -238,7 +262,7 @@ export default function FeedPage() {
 
         {/* Список публикаций */}
         <div className="mt-6 space-y-4">
-          {filtered.length === 0 ? (
+          {loading ? <p role="status" className="glass-card">Загрузка публикаций…</p> : error && !publications.length ? null : filtered.length === 0 ? (
             <p className="text-secondary text-center" style={{ padding: '48px 0' }}>
               Нет публикаций по выбранным фильтрам
             </p>

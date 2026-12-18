@@ -33,7 +33,10 @@ export default function PublicationCard({ publication }: PublicationCardProps) {
 
   return (
     <Link
-      to={`/publication/${encodeURIComponent(publication.id)}`}
+      to={'/publication/' + encodeURIComponent(publication.id) + '?' + new URLSearchParams({
+        revision: String(publication.revision),
+        ...(publication.regulation_version ? { regulation_version: publication.regulation_version } : {}),
+      })}
       className="glass-card glass-card-hover block"
       style={{
         borderLeft: getBorderLeft(),

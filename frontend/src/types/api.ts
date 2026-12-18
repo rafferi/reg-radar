@@ -25,6 +25,8 @@ export interface Publication {
   processing_status: ProcessingStatus;
   decision: Decision;
   summary: string;
+  reason?: string | null;
+  topic?: string | null;
   regulation_version: string;
   matches: Match[];
 }
@@ -34,7 +36,7 @@ export interface SourceStatus {
   source: string;
   source_name: string;
   last_success: string | null;    // ISO datetime или null
-  last_attempt: string;           // ISO datetime
+  last_attempt: string | null;           // ISO datetime
   error: string | null;           // текст ошибки или null
 }
 

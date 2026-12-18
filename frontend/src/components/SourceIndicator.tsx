@@ -28,7 +28,7 @@ export default function SourceIndicator({ sourceName, status }: SourceIndicatorP
     >
       {/* Кружок-индикатор */}
       <span
-        className={`inline-block rounded-full ${hasError ? 'bg-error' : 'bg-success pulse-dot'}`}
+        className={`inline-block rounded-full ${hasError ? 'bg-error' : status.last_success ? 'bg-success pulse-dot' : 'bg-gray-400'}`}
         style={{ width: '8px', height: '8px', flexShrink: 0 }}
       />
 
