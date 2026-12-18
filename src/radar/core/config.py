@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     )
     database_url: SecretStr = SecretStr("sqlite:///data/local/reg_radar.db")
     radar_data_dir: Path = Path("data/local")
+    radar_company_profile: Path = Path("examples/company-profile.json")
     radar_raw_dir: Path | None = None
     radar_models_dir: Path | None = None
     radar_onnx_model: str = "Xenova/multilingual-e5-small"

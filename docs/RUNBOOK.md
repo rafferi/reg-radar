@@ -59,7 +59,7 @@ python -m radar.ingest --source pravo --limit 5
 python -m radar.ingest --source cbr --url https://www.cbr.ru/press/event/?id=33021
 ```
 
-### Запуск API мониторинга и Swagger
+### Запуск общего API и Swagger
 ```bash
 uvicorn radar.monitoring.app:app --host 0.0.0.0 --port 8000
 ```
@@ -69,7 +69,7 @@ uvicorn radar.monitoring.app:app --host 0.0.0.0 --port 8000
 - Настройки сервиса: `GET / PATCH http://localhost:8000/settings`
 - Уведомления: `GET http://localhost:8000/notifications`, `PATCH http://localhost:8000/notifications/{id}/read`
 
-*(Для подключения этих маршрутов в единое FastAPI-приложение достаточно вызвать `app.include_router(build_monitoring_router(monitoring_repo))` из `radar.monitoring`.)*
+Общий API включает также публикации, версии регламентов, ручной сбор и отчёты. См. [PRODUCT_API.md](PRODUCT_API.md). Фоновый поток API анализирует документы из общей БД; для живого анализа нужен ключ GigaChat и активный регламент.
 
 ### Запуск фонового планировщика (APScheduler)
 В отдельном терминале (работает автономно, даже при закрытом браузере):
@@ -104,7 +104,7 @@ docker compose up --build -d
 
 ### Сохранение данных между перезапусками
 В `docker-compose.yml` используются два именованных тома:
-- `postgres_data` → `/var/lib/postgresql/data` (публикации, редакции, журнал запусков, настройки, уведомления).
+- `postgres_data` → `/var/lib/postgresql/data` (публикации, редакции, журнал запусков, настройки, уведомления, результаты анализа и задания сбора).
 - `radar_data` → `/app/data/local` (оригиналы HTML/PDF, индекс Chroma и кэш ONNX-модели).
 
 Перезапуск без потери данных:

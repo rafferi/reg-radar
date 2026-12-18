@@ -1,0 +1,176 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from datetime import date
+from typing import Literal
+
+from fastapi import FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+
+from radar.core.config import Settings
+from radar.core.logging import configure_logging
+from radar.monitoring.router import create_monitoring_app
+from radar.product.service import ProductService, build_service, regulation_response
+from radar.regulation.parser import RegulationParseError
+from radar.regulation.store import RegulationIndexingError, RegulationStoreError
+
+MAX_REGULATION_BYTES = 5 * 1024 * 1024
+
+
+def problem(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message, "details": None})
+
+
+def date_range(start: date | None, end: date | None) -> None:
+    if start and end and start > end:
+        raise problem(400, "INVALID_PERIOD", "Дата начала позже даты окончания")
+
+
+def markdown_report(cards: list[dict], start: date, end: date) -> str:
+    lines = ["# Сводка регуляторного радара", f"Период: {start} — {end}", ""]
+    if not cards:
+        lines.append("Публикации за выбранный период отсутствуют.")
+    for card in cards:
+        lines.extend((f"## {card['title']}", f"- Источник: {card['source_name']}",
+                      f"- Оригинал: {card['source_url']}", f"- Дата: {card['published_on']}",
+                      f"- Редакция публикации: {card['revision']}",
+                      f"- Версия регламента: {card['regulation_version'] or '—'}",
+                      f"- Статус: {card['processing_status']}; решение: {card['decision'] or '—'}"))
+        for label, key in (("Тема", "topic"), ("Резюме", "summary"), ("Причина", "reason")):
+            if card[key]:
+                lines.append(f"- {label}: {card[key]}")
+        for match in card["matches"]:
+            lines.extend((f"### Пункт {match['clause_id']} — {match['process']}",
+                          f"- Цитата публикации: {match['publication_quote']}",
+                          f"- Цитата регламента: {match['clause_quote']}",
+                          f"- Рекомендуемое действие: {match['action']}"))
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def create_app(service: ProductService | None = None, *, start_worker: bool = True) -> FastAPI:
+    settings = Settings()
+    if service is None:
+        configure_logging(settings)
+        service = build_service(settings)
+
+    app = create_monitoring_app(repository=service.monitoring,
+                                cors_origins=[x.strip() for x in settings.cors_origins.split(",") if x.strip()])
+    app.title = "Регуляторный радар — API"
+    app.description = "Публикации, регламенты, анализ, мониторинг и сводки."
+    app.state.product = service
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if start_worker:
+            service.start_worker()
+        try:
+            yield
+        finally:
+            if start_worker:
+                service.stop_worker()
+    app.router.lifespan_context = lifespan
+
+    @app.exception_handler(HTTPException)
+    async def handle_http(_request: Request, exc: HTTPException) -> JSONResponse:
+        body = exc.detail if isinstance(exc.detail, dict) else {
+            "code": "HTTP_ERROR", "message": str(exc.detail), "details": None,
+        }
+        return JSONResponse(status_code=exc.status_code, content={"error": body})
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"error": {
+            "code": "SERVICE_UNAVAILABLE", "message": "Сервис временно недоступен", "details": None,
+        }})
+
+    @app.get("/publications")
+    def list_publications(
+        start: date | None = Query(None, alias="from"),
+        end: date | None = Query(None, alias="to"),
+        source: str | None = None,
+        decision: Literal["relevant", "irrelevant", "needs_review"] | None = None,
+    ):
+        date_range(start, end)
+        return service.feed(start=start, end=end, source=source, decision=decision)
+
+    @app.post("/publications/collect", status_code=202)
+    def collect():
+        return service.enqueue()
+
+    @app.get("/jobs/{id}")
+    def job(id: str):
+        result = service.repo.job(id)
+        if result is None:
+            raise problem(404, "JOB_NOT_FOUND", "Задание не найдено")
+        return result
+
+    @app.get("/publications/{id}")
+    def publication(id: str, revision: int | None = Query(None, ge=1),
+                    regulation_version: str | None = None):
+        if not id.isascii() or not id.isdigit() or len(id) > 10 or int(id) > 2147483647:
+            raise problem(404, "PUBLICATION_NOT_FOUND", "Публикация не найдена")
+        pub = service.publications.get_publication(int(id))
+        if pub is None:
+            raise problem(404, "PUBLICATION_NOT_FOUND", "Публикация не найдена")
+        rev = pub.latest_revision if revision is None else next(
+            (r for r in pub.revisions if r.revision == revision), None)
+        if rev is None:
+            raise problem(404, "REVISION_NOT_FOUND", "Редакция не найдена")
+        card = service.card(pub, rev, version=regulation_version)
+        if card is None:
+            raise problem(404, "ANALYSIS_NOT_FOUND", "Анализ для указанной версии не найден")
+        return card
+
+    @app.get("/regulations")
+    def list_regulations():
+        return [regulation_response(v) for v in service.regulations.list_versions()]
+
+    @app.post("/regulations", status_code=201)
+    def upload_regulation(file: UploadFile, name: str = Form(..., min_length=1, max_length=255),
+                          version: str = Form(..., min_length=1, max_length=255)):
+        name, version = name.strip(), version.strip()
+        if not name or not version or "/" in version or "\\" in version:
+            raise problem(422, "INVALID_REGULATION", "Укажите название и корректный номер версии")
+        try:
+            raw = file.file.read(MAX_REGULATION_BYTES + 1)
+        finally:
+            file.file.close()
+        if len(raw) > MAX_REGULATION_BYTES:
+            raise problem(413, "FILE_TOO_LARGE", "Максимальный размер Markdown — 5 МБ")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise problem(400, "INVALID_ENCODING", "Используйте Markdown в кодировке UTF-8")
+        if not text.strip():
+            raise problem(400, "EMPTY_REGULATION", "Регламент пуст")
+        existing = service.regulations.get_version(version)
+        if existing is not None and existing.status in ("active", "inactive"):
+            raise problem(409, "VERSION_CONFLICT", "Такая версия уже существует")
+        try:
+            record = service.regulations.upload_markdown(text, version=version, name=name)
+        except (RegulationParseError, ValueError):
+            raise problem(400, "INVALID_MARKDOWN", "Проверьте нумерацию и текст пунктов регламента")
+        except RegulationIndexingError:
+            raise problem(503, "INDEX_FAILED", "Не удалось построить индекс регламента")
+        except RegulationStoreError:
+            raise problem(409, "VERSION_CONFLICT", "Версия занята или уже существует")
+        service.wake.set()
+        return regulation_response(record)
+
+    @app.get("/regulations/{version}")
+    def regulation(version: str):
+        record = service.regulations.get_version(version)
+        if record is None:
+            raise problem(404, "REGULATION_NOT_FOUND", "Версия регламента не найдена")
+        return regulation_response(record)
+
+    @app.get("/reports")
+    def report(start: date = Query(..., alias="from"), end: date = Query(..., alias="to")):
+        date_range(start, end)
+        content = markdown_report(service.feed(start=start, end=end), start, end)
+        return Response(content, media_type="text/markdown",
+                        headers={"Content-Disposition": f'attachment; filename="reg-radar-{start}-{end}.md"'})
+
+    return app
+
