@@ -28,6 +28,7 @@ def test_product_defaults_and_explicit_legacy_override(tmp_path, monkeypatch):
         assert service.analyzer.prompt_version == "analysis-v22"
         assert service.analyzer.model_name == settings.gigachat_model
     finally:
+        service.stop_worker()
         service.publications.close()
     monkeypatch.setenv("RADAR_ANALYSIS_PROMPT", "missing")
     with pytest.raises(ValidationError):

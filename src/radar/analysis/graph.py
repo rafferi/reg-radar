@@ -128,24 +128,34 @@ def _bank_profile(profile: CompanyProfile) -> bool:
     return bool(_BANK_PROFILE.search(profile.name) or _BANK_PROFILE.match(profile.description))
 
 
+MODEL_ERRORS = {
+    "FILTERED": "GigaChat не выдал ответ из-за фильтра содержимого. Проверьте оригинал вручную.",
+    "TRUNCATED": "GigaChat прервал ответ по лимиту длины. Проверьте оригинал или повторите анализ.",
+    "INVALID": "GigaChat вернул некорректный ответ. Не удалось проверить формат JSON.",
+    "RATE_LIMIT": "GigaChat ограничил запросы (HTTP 429). Проверьте доступную квоту и повторите анализ позже.",
+    "TIMEOUT": "Истекло время ожидания ответа GigaChat (timeout).",
+    "UNAVAILABLE": "Не удалось получить ответ GigaChat. Проверьте доступ к сервису и повторите анализ.",
+}
+
+
 def _model_error(exc: Exception) -> str:
     """Текст исключений SDK и валидатора может содержать документ, ключи и пути."""
     if isinstance(exc, LLMFilteredError):
-        return "GigaChat не выдал ответ из-за фильтра содержимого. Проверьте оригинал вручную."
+        return MODEL_ERRORS["FILTERED"]
     if isinstance(exc, LLMTruncatedError):
-        return "GigaChat прервал ответ по лимиту длины. Проверьте оригинал или повторите анализ."
+        return MODEL_ERRORS["TRUNCATED"]
     if isinstance(exc, LLMResponseFormatError):
-        return "GigaChat вернул некорректный ответ. Не удалось проверить формат JSON."
+        return MODEL_ERRORS["INVALID"]
     if isinstance(exc, LLMRateLimitError):
-        return "GigaChat ограничил запросы (HTTP 429). Проверьте доступную квоту и повторите анализ позже."
+        return MODEL_ERRORS["RATE_LIMIT"]
     timeout_types = (TimeoutError, httpx.TimeoutException)
     if (
         isinstance(exc, timeout_types)
         or isinstance(exc.__cause__, timeout_types)
         or any(word in str(exc).casefold() for word in ("timeout", "timed out", "тайм-аут"))
     ):
-        return "Истекло время ожидания ответа GigaChat (timeout)."
-    return "Не удалось получить ответ GigaChat. Проверьте доступ к сервису и повторите анализ."
+        return MODEL_ERRORS["TIMEOUT"]
+    return MODEL_ERRORS["UNAVAILABLE"]
 
 
 class AnalysisGraphState(TypedDict, total=False):

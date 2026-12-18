@@ -11,7 +11,7 @@ from typing import Self
 from urllib.parse import urlsplit
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from radar.ingest.base import PublicationLink, SourceFetchError
 from radar.ingest.parser import (
@@ -70,12 +70,35 @@ def _is_pdf_response(url: str, content_type: str, content: bytes) -> bool:
     return content.startswith(b"%PDF-")
 
 
+def _official_url(url: str) -> bool:
+    """Check the destination as understood by the HTTP client, including redirects."""
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL:
+        return False
+    return (
+        target.scheme == "https" and not target.userinfo and target.port in (None, 443)
+        and (target.host == "cbr.ru" or target.host.endswith(".cbr.ru"))
+    )
+
+
 def _looks_like_cbr_document_link(href: str) -> bool:
     if not href or href.startswith(("#", "javascript:", "mailto:")):
         return False
     if urlsplit(href).path.lower().endswith(".pdf"):
         return True
     return any(pattern.search(href) for pattern in _CBR_DOC_LINK_PATTERNS)
+
+
+def _listing_document(href: str, base_url: str) -> str | None:
+    """Одинаково фильтровать как основные, так и соседние ссылки при поиске даты."""
+    try:
+        if not _looks_like_cbr_document_link(href):
+            return None
+        url = canonicalize_url(href, base_url=base_url)
+    except ValueError:
+        return None
+    return url if _official_url(url) else None
 
 
 def _extract_pdf_attachment_urls(html: str, page_url: str) -> list[str]:
@@ -92,7 +115,12 @@ def _extract_pdf_attachment_urls(html: str, page_url: str) -> list[str]:
         href = str(anchor["href"]).strip()
         if not href:
             continue
-        full_url = canonicalize_url(href, base_url=page_url)
+        try:
+            full_url = canonicalize_url(href, base_url=page_url)
+        except ValueError:
+            continue
+        if not _official_url(full_url):
+            continue
         path_lower = urlsplit(full_url).path.lower()
         is_attachment = (
             path_lower.endswith(".pdf")
@@ -129,9 +157,8 @@ def _find_item_container(anchor: object, *, base_url: str, anchor_url: str) -> o
         tag_name = getattr(current, "name", None)
         if tag_name in {"tr", "li", "article", "div"}:
             doc_urls = {
-                canonicalize_url(str(link["href"]).strip(), base_url=base_url)
-                for link in current.find_all("a", href=True)
-                if _looks_like_cbr_document_link(str(link["href"]).strip())
+                url for link in current.find_all("a", href=True)
+                if (url := _listing_document(str(link["href"]).strip(), base_url)) is not None
             }
             if doc_urls <= {anchor_url}:
                 best = current
@@ -178,11 +205,67 @@ def _extract_table_publication_date(row: object) -> date | None:
     return None
 
 
+# Date displayed in the publication header, not a date of effectiveness in its prose.
+_PUBLICATION_DATE_SELECTORS = (
+    ".news-info-line > .news-info-line_date",
+    "time[itemprop=datePublished]",
+    "[itemprop=datePublished]",
+    "meta[property='article:published_time']",
+    "meta[name='datePublished']",
+)
+_LITERAL_DATE_LINE = re.compile(
+    r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}|"
+    r"\d{1,2}\s+[а-яё]+\s+\d{4}(?:\s+г(?:ода)?\.?)?)",
+    re.IGNORECASE,
+)
+
+
+def _date_from_header(container: Tag) -> date | None:
+    for selector in _PUBLICATION_DATE_SELECTORS:
+        for field in container.select(selector):
+            raw = field.get("datetime") or field.get("content") or field.get_text(" ", strip=True)
+            timestamp = str(raw).strip()
+            if re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", timestamp):
+                try:
+                    return datetime.fromisoformat(timestamp).date()
+                except ValueError:
+                    pass
+            if value := parse_publication_date(timestamp):
+                return value
+    return None
+
+
+def _date_on_publication_page(html: str) -> date | None:
+    soup = BeautifulSoup(html, "html.parser")
+    main = soup.find("main") or soup
+    if value := _date_from_header(main):
+        return value
+    if main is not soup and soup.head is not None:
+        if value := _date_from_header(soup.head):
+            return value
+
+    # Regulatory detail pages can use a short explicit field instead of a news header.
+    # Do not search the body for the first date: it may name an effective date or the
+    # date of another document.
+    for field in main.find_all(["p", "span", "dd", "td", "div"]):
+        if field.find(["p", "div", "li", "table", "blockquote"]) is not None:
+            continue
+        text = normalize_text(field.get_text(" ", strip=True))
+        if len(text) > 165 or _PUB_DATE_HEADER_RE.match(text) is None:
+            continue
+        if value := extract_official_publication_date(text):
+            return value
+    return None
+
+
 def _extract_listing_publication_date(anchor: object, *, base_url: str, anchor_url: str) -> date | None:
     """Извлечь дату официального опубликования для элемента списка ЦБ."""
     container = _find_item_container(anchor, base_url=base_url, anchor_url=anchor_url)
     if container is None:
         return None
+
+    if value := _date_from_header(container):
+        return value
 
     container_text = container.get_text(" ", strip=True)
     # 1. Явная метка «Официально опубликовано» / «Дата опубликования» / «Дата публикации»
@@ -196,7 +279,23 @@ def _extract_listing_publication_date(anchor: object, *, base_url: str, anchor_u
         return table_date
 
     # 3. Запасной вариант, если явной метки нет (например, простая строка с одной датой)
-    return parse_publication_date(container_text)
+    # Accept a standalone date cell/text node in simple lists. Dates embedded
+    # in a linked headline or descriptive paragraph are not publication dates.
+    if container.name == "tr":
+        table = container.find_parent("table")
+        first = table.find("tr") if table is not None else None
+        if first is not None and first.find("th") is not None:
+            # A labelled table with an empty publication-date cell must not
+            # silently substitute its act or registration date.
+            return None
+    values = set()
+    for node in container.find_all(string=True):
+        if node.find_parent("a") is not None:
+            continue
+        visible = normalize_text(str(node)).strip()
+        if _LITERAL_DATE_LINE.fullmatch(visible) and (value := parse_publication_date(visible)):
+            values.add(value)
+    return next(iter(values)) if len(values) == 1 else None
 
 
 def parse_cbr_listing_html(html: str, *, base_url: str) -> list[PublicationLink]:
@@ -207,11 +306,8 @@ def parse_cbr_listing_html(html: str, *, base_url: str) -> list[PublicationLink]
 
     for anchor in soup.find_all("a", href=True):
         href = str(anchor["href"]).strip()
-        if not _looks_like_cbr_document_link(href):
-            continue
-
-        full_url = canonicalize_url(href, base_url=base_url)
-        if full_url in seen_urls:
+        full_url = _listing_document(href, base_url)
+        if not full_url or full_url in seen_urls:
             continue
         seen_urls.add(full_url)
 
@@ -244,8 +340,11 @@ def parse_cbr_rss(xml_text: str, *, base_url: str) -> list[PublicationLink]:
         raw_link = item.findtext("link")
         if not raw_link:
             continue
-        full_url = canonicalize_url(raw_link, base_url=base_url)
-        if full_url in seen_urls:
+        try:
+            full_url = canonicalize_url(raw_link, base_url=base_url)
+        except ValueError:
+            continue
+        if not _official_url(full_url) or full_url in seen_urls:
             continue
         seen_urls.add(full_url)
 
@@ -303,10 +402,16 @@ class CbrAdapter:
 
     def _get(self, url: str) -> httpx.Response:
         try:
-            response = self._client.get(url)
-            response.raise_for_status()
-            return response
-        except httpx.HTTPError as exc:
+            for _ in range(6):
+                if not _official_url(url):
+                    raise SourceFetchError("Ожидается HTTPS-ссылка на сайт Банка России.")
+                response = self._client.get(url, follow_redirects=False)
+                if response.next_request is None:
+                    response.raise_for_status()
+                    return response
+                url = str(response.next_request.url)
+            raise SourceFetchError("Слишком много перенаправлений на сайте Банка России.")
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             raise SourceFetchError(f"Ошибка HTTP при обращении к {url}: {exc}") from exc
 
     def discover_links(
@@ -418,18 +523,16 @@ class CbrAdapter:
         raw_html = response.text
         html_text = extract_text_from_html(raw_html)
         resolved_title = title or extract_title_from_html(raw_html) or f"Публикация Банка России ({resolved_external_id})"
-        resolved_date = (
-            published_on
-            or extract_official_publication_date(html_text)
-            or parse_publication_date(html_text)
-        )
+        resolved_date = _date_on_publication_page(raw_html) or published_on
 
         attachments: list[RawAttachment] = []
         text_parts: list[str] = [html_text] if html_text else []
         extraction_errors: list[str] = []
 
-        attachment_urls = _extract_pdf_attachment_urls(raw_html, final_url)[: self._max_attachments_per_doc]
-        for attachment_url in attachment_urls:
+        attachment_urls = _extract_pdf_attachment_urls(raw_html, final_url)
+        if len(attachment_urls) > self._max_attachments_per_doc:
+            extraction_errors.append("Часть вложений превышает лимит загрузки. Проверьте оригинал.")
+        for attachment_url in attachment_urls[: self._max_attachments_per_doc]:
             try:
                 att_resp = self._get(attachment_url)
             except SourceFetchError as exc:
@@ -441,7 +544,7 @@ class CbrAdapter:
 
             att_ct = att_resp.headers.get("content-type", "application/pdf")
             if not _is_pdf_response(attachment_url, att_ct, att_resp.content):
-                continue
+                raise SourceFetchError("Банк России вернул страницу вместо ожидаемого вложения PDF.")
 
             filename = _guess_filename(attachment_url, default_ext=".pdf")
             attachments.append(

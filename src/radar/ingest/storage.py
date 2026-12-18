@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from sqlalchemy import (
+    text,
     Date,
     DateTime,
     ForeignKey,
@@ -38,7 +39,7 @@ from sqlalchemy.orm import (
 )
 from sqlalchemy.pool import StaticPool
 
-from radar.ingest.parser import canonicalize_url, sanitize_filename
+from radar.ingest.parser import canonicalize_url, extract_official_publication_date, parse_publication_date, sanitize_filename
 from radar.ingest.schemas import (
     FetchedPublication,
     IngestAttemptRecord,
@@ -182,11 +183,13 @@ class FileArtifactStore:
         for idx, attachment in enumerate(fetched.attachments, start=1):
             base_name = sanitize_filename(attachment.filename, default=f"attachment_{idx}.bin")
             filename = base_name
-            if filename in used_names:
+            counter = idx
+            while filename.casefold() in used_names:
                 stem = Path(base_name).stem
                 suffix = Path(base_name).suffix
-                filename = f"{stem}_{idx}{suffix}"
-            used_names.add(filename)
+                filename = f"{stem}_{counter}{suffix}"
+                counter += 1
+            used_names.add(filename.casefold())
 
             att_path = rev_dir / "attachments" / filename
             self._atomic_write_bytes(att_path, attachment.content)
@@ -324,6 +327,14 @@ class PublicationRepository:
         fetched_at = _ensure_utc(fetched.fetched_at)
 
         with self._session_factory() as session:
+            if self._engine.dialect.name == "sqlite":
+                connection = session.connection()
+                if not connection.connection.driver_connection.in_transaction:
+                    connection.exec_driver_sql("BEGIN IMMEDIATE")
+            elif self._engine.dialect.name == "postgresql":
+                # Shared by the manual collector and the scheduler, only during persistence.
+                session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:source))"),
+                                {"source": "radar.ingest." + fetched.source})
             existing = self._find_existing_publication(
                 session,
                 source=fetched.source,
@@ -379,6 +390,18 @@ class PublicationRepository:
 
             latest = max(existing.revisions, key=lambda r: r.revision) if existing.revisions else None
             if latest is not None and latest.content_hash == fetched.content_hash:
+                # A corrected date is metadata, not a second document. Preserve a
+                # reliable listing date when a later direct PDF has no date.
+                if latest.published_on != fetched.published_on and fetched_at >= _ensure_utc(existing.updated_at):
+                    legacy_guess = (
+                        fetched.source == "cbr" and fetched.raw_html and fetched.published_on is None
+                        and not extract_official_publication_date(fetched.extracted_text)
+                        and latest.published_on == parse_publication_date(fetched.extracted_text)
+                    )
+                    if fetched.published_on is not None or legacy_guess:
+                        latest.published_on = fetched.published_on
+                        existing.updated_at = fetched_at
+                        session.commit()
                 record = _to_publication_record(existing)
                 result = IngestItemResult(
                     source=existing.source,

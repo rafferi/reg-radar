@@ -122,6 +122,39 @@ def create_app(service: ProductService | None = None, *, start_worker: bool = Tr
             raise problem(404, "ANALYSIS_NOT_FOUND", "Анализ для указанной версии не найден")
         return card
 
+    def retry_target(id: int):
+        pub = service.publications.get_publication(id)
+        if not pub or not pub.latest_revision:
+            raise problem(404, "PUBLICATION_NOT_FOUND", "Публикация не найдена")
+        version = service.regulations.get_active_version()
+        if not version:
+            raise problem(409, "NO_REGULATION", "Загрузите регламент")
+        return pub.latest_revision.id, service.config_key(version)
+
+    @app.get("/publications/{id}/attempts")
+    def attempts(id: int):
+        return service.repo.history(*retry_target(id))
+
+    @app.post("/publications/{id}/retry", status_code=202)
+    def retry(id: int, revision: int = Query(ge=1)):
+        if not service.analysis_lock.acquire(blocking=False):
+            raise problem(409, "BUSY", "Идёт обработка публикаций. Повторите позже.")
+        try:
+            rev_id, key = retry_target(id)
+            pub = service.publications.get_publication(id)
+            if not pub or pub.latest_revision.id != rev_id or pub.latest_revision.revision != revision:
+                raise problem(409, "STALE_REVISION", "Откройте последнюю редакцию")
+            if not service.analyzer:
+                raise problem(409, "NO_MODEL", "Проверьте настройки GigaChat")
+            if service.analyzer.retry_after:
+                raise problem(429, "COOLDOWN", f"Повторите через {service.analyzer.retry_after} с.")
+            if not service.repo.queue_retry(rev_id, key):
+                raise problem(409, "NO_FAILURE", "Повтор доступен только после ошибки анализа")
+            service.wake.set()
+            return service.card(pub, pub.latest_revision)
+        finally:
+            service.analysis_lock.release()
+
     @app.get("/regulations")
     def list_regulations():
         return [regulation_response(v) for v in service.regulations.list_versions()]

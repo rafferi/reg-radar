@@ -214,3 +214,45 @@ def test_collection_failure_and_restart(fixture):
     assert service.repo.claim() == second
     service.repo.recover_jobs()
     assert client.get("/jobs/" + second).json()["status"] == "failed"
+
+
+def test_retry_records_attempts_and_respects_cooldown(fixture, monkeypatch):
+    service, client, llm = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    url = f"/publications/{pub.id}"
+    original = llm.classify
+
+    def timeout(**kwargs):
+        raise TimeoutError("sensitive")
+
+    monkeypatch.setattr(llm, "classify", timeout)
+    assert service.process_pending() == 1
+    history = client.get(url + "/attempts").json()
+    assert "timeout" in history[0]["error"] and "sensitive" not in str(history)
+    monkeypatch.setattr(llm, "classify", original)
+    monkeypatch.setattr(llm, "retry_after", 30, raising=False)
+    retry = url + "/retry?revision=1"
+    assert client.post(retry).status_code == 429
+    monkeypatch.setattr(llm, "retry_after", 0)
+    assert client.post(url + "/retry?revision=2").status_code == 409
+    assert client.post(retry).status_code == 202
+    assert client.post(retry).status_code == 409
+    assert service.process_pending() == 1 and service.process_pending() == 0
+    assert [a["status"] for a in client.get(url+"/attempts").json()] == ["failed", "completed"]
+    assert client.post(retry).status_code == 409
+
+
+@pytest.mark.parametrize("field", ["publication_quote", "clause_quote", "clause_id", "process"])
+def test_save_rechecks_evidence(fixture, field):
+    service, client, _ = fixture
+    assert upload(client).is_success
+    pub = add_publication(service.publications)
+    version = service.regulations.get_active_version()
+    rev = pub.latest_revision
+    result = service.analyzer.analyze(service.input_for(pub, rev), profile=service.profile,
+                                      regulation_version=version.version)
+    forged = result.matches[0].model_copy(update={field: "Не существует"})
+    service.repo.save(rev.id, "forged", version, result.model_copy(update={"matches": (forged,)}), notify=False)
+    saved = service.repo.get(rev.id, config_key="forged")[0]
+    assert saved.decision == "needs_review" and not saved.matches and not saved.summary
