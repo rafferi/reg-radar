@@ -1,0 +1,97 @@
+name: CI
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HF_HUB_OFFLINE: '1'
+      ANONYMIZED_TELEMETRY: 'False'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install '.[dev]' 'ruff>=0.11,<1'
+      - run: python -m pip check
+      - run: python -c "import radar.analysis.graph, radar.ingest.service, radar.regulation.store"
+      - run: python -m ruff check --select E9,F63,F7,F82 src tests
+      - run: python -m pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start clean PostgreSQL, API and frontend
+        run: docker compose up -d --build --wait --wait-timeout 180 postgres api frontend
+      - name: Verify real API through frontend proxy
+        run: |
+          python - <<'PY'
+          import json
+          from urllib.request import urlopen
+          from urllib.error import HTTPError
+          for base in ["http://127.0.0.1:8000", "http://127.0.0.1:5173/api"]:
+              for route in ["/health", "/publications", "/sources/status", "/regulations", "/notifications", "/settings", "/profile"]:
+                  with urlopen(base + route, timeout=15) as response:
+                      data = json.load(response)
+                      if route == "/health":
+                          assert data["status"] == "ok"
+                      elif route in ("/publications", "/sources/status", "/regulations", "/notifications"):
+                          assert isinstance(data, list)
+                      else:
+                          assert isinstance(data, dict)
+                  print("OK", base + route)
+          from urllib.request import Request
+          try:
+              urlopen(Request("http://127.0.0.1:5173/api/regulations", data=b"", method="POST"), timeout=15)
+          except HTTPError as exc:
+              assert exc.code == 422
+          else:
+              raise AssertionError("Missing regulation payload should return 422")
+          PY
+      - name: Service diagnostics
+        if: always()
+        run: |
+          docker compose ps
+          docker compose logs --tail=100 postgres api frontend
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v

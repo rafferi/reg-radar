@@ -1,0 +1,68 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reg_radar}
+      POSTGRES_USER: ${POSTGRES_USER:-radar}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-radar_local_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-radar} -d ${POSTGRES_DB:-reg_radar}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+  api:
+    image: reg-radar-api:build
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar_local_password}@postgres:5432/${POSTGRES_DB:-reg_radar}
+      RADAR_DATA_DIR: /app/data/local
+      RADAR_RAW_DIR: /app/data/local/raw
+      RADAR_LOCK_DIR: /app/data/local/locks
+    ports:
+      - "8000:8000"
+    volumes:
+      - radar_data:/app/data/local
+      - ./certs:/app/certs:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+  scheduler:
+    image: reg-radar-api:build
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-radar}:${POSTGRES_PASSWORD:-radar_local_password}@postgres:5432/${POSTGRES_DB:-reg_radar}
+      RADAR_DATA_DIR: /app/data/local
+      RADAR_RAW_DIR: /app/data/local/raw
+      RADAR_LOCK_DIR: /app/data/local/locks
+    volumes:
+      - radar_data:/app/data/local
+    depends_on:
+      api:
+        condition: service_healthy
+    command: ["python", "-m", "radar.scheduler", "--run-immediately"]
+  frontend:
+    image: reg-radar-frontend:build
+    ports:
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/api/health | grep -q ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+volumes:
+  postgres_data:
+  radar_data:

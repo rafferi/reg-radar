@@ -1,0 +1,44 @@
+name: Build distributable
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build images
+        run: |
+          docker build -t reg-radar-api:build .
+          docker build -f frontend/Dockerfile -t reg-radar-frontend:build .
+          docker pull postgres:16-alpine
+      - name: Prepare and verify distribution
+        run: |
+          mkdir -p package/certs
+          cp release/docker-compose.yml release/README.md package/
+          cp .env.example package/env.example
+          echo "Place your trusted GigaChat CA certificate here." > package/certs/README.txt
+          docker image save reg-radar-api:build reg-radar-frontend:build postgres:16-alpine | gzip -1 > package/reg-radar-images.tar.gz
+          cd package
+          docker compose config -q
+          docker compose up -d --wait --wait-timeout 180
+          curl --fail --retry 5 --retry-delay 2 http://127.0.0.1:5173/api/health
+          docker compose down
+      - name: Upload installable images and instructions
+        uses: actions/upload-artifact@v4
+        with:
+          name: reg-radar-docker-linux-amd64
+          path: package/
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error

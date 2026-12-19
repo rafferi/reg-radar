@@ -1,0 +1,637 @@
+openapi: 3.1.0
+info:
+  title: Регуляторный радар
+  version: 0.1.0-draft
+  description: Проект контракта на ревью. Не означает доступность маршрутов.
+paths:
+  /health:
+    get:
+      operationId: health
+      summary: Доступность приложения
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /publications:
+    get:
+      operationId: listPublications
+      summary: Лента за период включительно
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Publication'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: query
+        name: from
+        required: false
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: false
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: source
+        required: false
+        schema:
+          type: string
+      - in: query
+        name: decision
+        required: false
+        schema:
+          type: string
+          enum:
+          - relevant
+          - irrelevant
+          - needs_review
+  /publications/collect:
+    post:
+      operationId: collect
+      summary: Запустить сбор активных источников
+      responses:
+        '202':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /jobs/{id}:
+    get:
+      operationId: getJob
+      summary: Проверить запуск по job_id
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+  /publications/{id}:
+    get:
+      operationId: getPublication
+      summary: Карточка публикации
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Publication'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: revision
+        required: false
+        schema:
+          type: integer
+      - in: query
+        name: regulation_version
+        required: false
+        schema:
+          type: string
+  /regulations:
+    get:
+      operationId: listRegulations
+      summary: Версии регламента
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Regulation'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      operationId: uploadRegulation
+      summary: Загрузить Markdown в UTF-8
+      responses:
+        '201':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Regulation'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Upload'
+  /regulations/{version}:
+    get:
+      operationId: getRegulation
+      summary: Пункты конкретной версии
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Regulation'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: version
+        required: true
+        schema:
+          type: string
+  /sources/status:
+    get:
+      operationId: sourceStatus
+      summary: Последние попытки и ошибки
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Source'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /settings:
+    get:
+      operationId: getSettings
+      summary: Настройки мониторинга
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    patch:
+      operationId: patchSettings
+      summary: Изменить переданные параметры
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Patch'
+  /notifications:
+    get:
+      operationId: notifications
+      summary: Список уведомлений
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Notification'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /notifications/{id}/read:
+    patch:
+      operationId: readNotification
+      summary: Пометить прочитанным
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+  /reports:
+    get:
+      operationId: report
+      summary: Скачать сводку за период включительно
+      responses:
+        '200':
+          description: Успешный ответ
+          content:
+            text/markdown:
+              schema:
+                type: string
+        default:
+          description: Ошибка запроса или сервиса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+components:
+  schemas:
+    Match:
+      type: object
+      required:
+      - clause_id
+      - process
+      - publication_quote
+      - clause_quote
+      - action
+      properties:
+        clause_id:
+          type: string
+        process:
+          type: string
+        publication_quote:
+          type: string
+        clause_quote:
+          type: string
+        action:
+          type: string
+    Publication:
+      type: object
+      required:
+      - id
+      - revision
+      - title
+      - source
+      - source_name
+      - source_url
+      - published_on
+      - processing_status
+      - decision
+      - summary
+      - topic
+      - reason
+      - regulation_version
+      - matches
+      properties:
+        id:
+          type: string
+        revision:
+          type: integer
+        title:
+          type: string
+        source:
+          type: string
+        source_name:
+          type: string
+        source_url:
+          type: string
+          format: uri
+        published_on:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+        processing_status:
+          type: string
+          enum:
+          - pending
+          - completed
+          - failed
+        decision:
+          anyOf:
+          - type: string
+            enum:
+            - relevant
+            - irrelevant
+            - needs_review
+          - type: 'null'
+        summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+        topic:
+          anyOf:
+          - type: string
+          - type: 'null'
+        reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+        regulation_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+        matches:
+          type: array
+          items:
+            $ref: '#/components/schemas/Match'
+      allOf:
+      - if:
+          properties:
+            processing_status:
+              const: completed
+        then:
+          properties:
+            decision:
+              type: string
+        else:
+          properties:
+            decision:
+              type: 'null'
+    Clause:
+      type: object
+      required:
+      - clause_id
+      - process
+      - text
+      properties:
+        clause_id:
+          type: string
+        process:
+          type: string
+        text:
+          type: string
+    Regulation:
+      type: object
+      required:
+      - name
+      - version
+      - status
+      - is_active
+      - clause_count
+      - created_at
+      - error_message
+      - clauses
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        status:
+          type: string
+          enum:
+          - indexing
+          - active
+          - inactive
+          - failed
+        is_active:
+          type: boolean
+        clause_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        error_message:
+          anyOf:
+          - type: string
+          - type: 'null'
+        clauses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Clause'
+    Upload:
+      type: object
+      required:
+      - name
+      - version
+      - file
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        file:
+          type: string
+          format: binary
+    Source:
+      type: object
+      required:
+      - source
+      - source_name
+      - last_success
+      - last_attempt
+      - error
+      properties:
+        source:
+          type: string
+        source_name:
+          type: string
+        last_success:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        last_attempt:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+    Settings:
+      type: object
+      required:
+      - interval_seconds
+      - timezone
+      - sources
+      - notifications_enabled
+      properties:
+        interval_seconds:
+          type: integer
+          minimum: 60
+        timezone:
+          type: string
+        sources:
+          type: array
+          items:
+            type: string
+        notifications_enabled:
+          type: boolean
+    Patch:
+      type: object
+      required: []
+      properties:
+        interval_seconds:
+          type: integer
+          minimum: 60
+        timezone:
+          type: string
+        sources:
+          type: array
+          items:
+            type: string
+        notifications_enabled:
+          type: boolean
+      additionalProperties: false
+      minProperties: 1
+    Notification:
+      type: object
+      required:
+      - id
+      - publication_id
+      - title
+      - created_at
+      - read
+      properties:
+        id:
+          type: string
+        publication_id:
+          type: string
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        read:
+          type: boolean
+    Problem:
+      type: object
+      required:
+      - code
+      - message
+      - details
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        details:
+          anyOf:
+          - type: object
+          - type: 'null'
+    Error:
+      type: object
+      required:
+      - error
+      properties:
+        error:
+          $ref: '#/components/schemas/Problem'
+    Job:
+      type: object
+      required:
+      - job_id
+      - status
+      - error
+      properties:
+        job_id:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - running
+          - completed
+          - failed
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+    Health:
+      type: object
+      required:
+      - status
+      properties:
+        status:
+          type: string

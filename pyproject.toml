@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reg-radar"
+version = "0.1.0"
+description = "Регуляторный радар — интеллектуальный мониторинг нормативных документов и изменений"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic-settings>=2.7,<3",
+    "pydantic>=2.7,<3.0",
+    "chromadb>=0.5",
+    "gigachat>=0.1.35",
+    "langgraph>=1.0",
+    "numpy>=1.26",
+    "onnxruntime>=1.18",
+    # LocalOnnxEmbedder uses enable_truncation and enable_padding from 0.x.
+    "tokenizers>=0.19,<1",
+    "huggingface-hub>=0.23",
+    "httpx>=0.25",
+    "beautifulsoup4>=4.12",
+    "pypdf>=4.0",
+    "sqlalchemy>=2.0",
+    "fastapi>=0.115",
+    "python-multipart>=0.0.18",
+    "uvicorn[standard]>=0.30",
+    "apscheduler>=3.10,<4",
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "PyYAML>=6,<7",
+    "jsonschema>=4,<5",
+    "pytest>=8.0",
+]
+postgres = [
+    "psycopg[binary]>=3.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"radar.ingest" = ["windows_ocr.ps1"]
+"radar.analysis" = ["prompt_templates/*/*.txt"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
