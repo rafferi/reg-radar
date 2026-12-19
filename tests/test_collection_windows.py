@@ -103,3 +103,30 @@ def test_durable_window_and_partial_failure(tmp_path):
         assert pubs.count_publications() == 12
     finally:
         pubs.close()
+
+
+
+def test_pravo_multi_day_window_uses_individual_days():
+    calls = []
+    yesterday = DAY - timedelta(days=1)
+
+    def handler(request):
+        day = request.url.params["Date"]
+        assert request.url.params["PeriodType"] == "day"
+        assert "PublishDateFrom" not in request.url.params
+        assert "PublishDateTo" not in request.url.params
+        calls.append(day)
+        if day == str(yesterday):
+            return httpx.Response(200, json={"items": [], "itemsTotalCount": 0,
+                                             "pagesTotalCount": 0, "currentPage": 0})
+        return httpx.Response(200, json={
+            "items": [{"eoNumber": "0001202612170001", "publishDateShort": day,
+                       "complexName": "Training document"}],
+            "itemsTotalCount": 1, "pagesTotalCount": 1, "currentPage": 1,
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        links = PravoAdapter(http_client=client).discover_links(since=yesterday, until=DAY)
+    assert calls == [str(DAY), str(yesterday)]
+    assert len(links) == 1
+    assert links[0].published_on == DAY

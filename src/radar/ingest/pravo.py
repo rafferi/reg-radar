@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Self
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
@@ -267,8 +267,28 @@ class PravoAdapter:
         parts = urlsplit(self._section_url)
         params = dict((k, v[-1]) for k, v in parse_qs(parts.query).items())
         paged_api = parts.path.lower().rstrip("/") == "/api/documents"
+        # The public listing's range parameters are not consistently applied.
+        # Request each Moscow calendar day via PeriodType=day and Date instead.
+        # Keep all completeness checks within each day and across the window.
+        if paged_api and since is not None and until is not None and since < until:
+            seen_days: dict[str, PublicationLink] = {}
+            current_day = until
+            while True:
+                remaining = None if limit is None else limit - len(seen_days)
+                for link in self.discover_links(since=current_day, until=current_day, limit=remaining):
+                    if link.external_id in seen_days:
+                        raise SourceFetchError("Duplicate Pravo publication across requested days")
+                    seen_days[link.external_id] = link
+                if limit is not None and len(seen_days) >= limit:
+                    return list(seen_days.values())[:limit]
+                if current_day == since:
+                    return list(seen_days.values())
+                current_day -= timedelta(days=1)
+
         if paged_api and (since or until):
             if since and since == until:
+                params.pop("PublishDateFrom", None)
+                params.pop("PublishDateTo", None)
                 params.update(PeriodType="day", Date=since.isoformat())
             else:
                 params.pop("PeriodType", None)
@@ -324,7 +344,11 @@ class PravoAdapter:
             if not rows and total == 0 and index == first_index == 1 and pages <= 1 and current <= 1:
                 return []
             if current != index or not (index <= pages <= 100) or not rows:
-                raise SourceFetchError("Incomplete Pravo page traversal")
+                raise SourceFetchError(
+                    f"Incomplete Pravo page traversal: requested={index}, "
+                    f"returned={current}, pages={pages}, total={total}, rows={len(rows)}, "
+                    f"date={params.get('Date', 'range')}"
+                )
             if expected is not None and expected != (total, pages):
                 raise SourceFetchError("Pravo listing changed during traversal")
             expected = (total, pages)
@@ -551,3 +575,4 @@ class PravoAdapter:
             extraction_status=extraction_status,
             extraction_error=extraction_error,
         )
+
