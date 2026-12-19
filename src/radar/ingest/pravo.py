@@ -289,7 +289,7 @@ class PravoAdapter:
             if since and since == until:
                 params.pop("PublishDateFrom", None)
                 params.pop("PublishDateTo", None)
-                params.update(PeriodType="day", Date=since.isoformat())
+                params.update(PeriodType="day", Date=since.strftime("%d.%m.%Y"))
             else:
                 params.pop("PeriodType", None)
                 params.pop("Date", None)
@@ -301,6 +301,9 @@ class PravoAdapter:
 
         seen: dict[str, PublicationLink] = {}
         expected: tuple[int, int] | None = None
+        selected: dict[str, PublicationLink] = {}
+        ordered_fallback = False
+        previous_date: date | None = None
         index = int(params.get("Index", "1")) if paged_api else 1
         first_index = index
         for _ in range(100):
@@ -343,7 +346,12 @@ class PravoAdapter:
             total, pages, current = counts
             if not rows and total == 0 and index == first_index == 1 and pages <= 1 and current <= 1:
                 return []
-            if current != index or not (index <= pages <= 100) or not rows:
+            # Some portal responses ignore date filters and return the entire
+            # archive. For a bounded day, inspect the newest-first listing up to
+            # the older boundary, rejecting any unordered or invalid pages.
+            if paged_api and since and until and index == first_index == 1 and pages > 100:
+                ordered_fallback = True
+            if current != index or not (index <= pages) or (pages > 100 and not ordered_fallback) or not rows:
                 raise SourceFetchError(
                     f"Incomplete Pravo page traversal: requested={index}, "
                     f"returned={current}, pages={pages}, total={total}, rows={len(rows)}, "
@@ -352,19 +360,32 @@ class PravoAdapter:
             if expected is not None and expected != (total, pages):
                 raise SourceFetchError("Pravo listing changed during traversal")
             expected = (total, pages)
+            older_boundary = False
             for link in links:
                 if link.external_id in seen:
                     raise SourceFetchError("Duplicate publication across Pravo pages")
-                if (since or until) and (link.published_on is None
+                seen[link.external_id] = link
+                if ordered_fallback:
+                    if link.published_on is None or (previous_date is not None and link.published_on > previous_date):
+                        raise SourceFetchError("Unfiltered Pravo listing is not sorted by publication date descending")
+                    previous_date = link.published_on
+                    if link.published_on < since:
+                        older_boundary = True
+                        continue
+                    if link.published_on > until:
+                        continue
+                elif (since or until) and (link.published_on is None
                         or since and link.published_on < since or until and link.published_on > until):
                     raise SourceFetchError("Pravo publication outside the requested window")
-                seen[link.external_id] = link
-            if limit is not None and len(seen) >= limit:
-                return list(seen.values())[:limit]
+                selected[link.external_id] = link
+            if limit is not None and len(selected) >= limit:
+                return list(selected.values())[:limit]
             if index == pages:
                 if first_index == 1 and len(seen) != total:
                     raise SourceFetchError("Pravo total count does not match the collected pages")
-                return list(seen.values())
+                return list(selected.values())
+            if ordered_fallback and older_boundary:
+                return list(selected.values())
             if not paged_api:
                 raise SourceFetchError("Cannot navigate Pravo pagination from this URL")
             index += 1
