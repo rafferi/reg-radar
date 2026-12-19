@@ -22,7 +22,7 @@ def test_pravo_page_traversal(mode):
         ix = int(request.url.params["Index"])
         requests.append(ix)
         assert request.url.params["PeriodType"] == "day"
-        assert request.url.params["Date"] == str(DAY)
+        assert request.url.params["Date"] == DAY.strftime("%d.%m.%Y")
         row = {"eoNumber": f"000120261217000{1 if mode == 'duplicate' else ix}",
                "publishDateShort": DAY.isoformat(), "complexName": "Training document"}
         payload = {"items": [row], "itemsTotalCount": 3 if mode == "count_mismatch" else 2,
@@ -103,3 +103,58 @@ def test_durable_window_and_partial_failure(tmp_path):
         assert pubs.count_publications() == 12
     finally:
         pubs.close()
+
+
+
+def test_pravo_multi_day_window_uses_individual_days():
+    calls = []
+    yesterday = DAY - timedelta(days=1)
+
+    def handler(request):
+        day = datetime.strptime(request.url.params["Date"], "%d.%m.%Y").date().isoformat()
+        assert request.url.params["PeriodType"] == "day"
+        assert "PublishDateFrom" not in request.url.params
+        assert "PublishDateTo" not in request.url.params
+        calls.append(day)
+        if day == str(yesterday):
+            return httpx.Response(200, json={"items": [], "itemsTotalCount": 0,
+                                             "pagesTotalCount": 0, "currentPage": 0})
+        return httpx.Response(200, json={
+            "items": [{"eoNumber": "0001202612170001", "publishDateShort": day,
+                       "complexName": "Training document"}],
+            "itemsTotalCount": 1, "pagesTotalCount": 1, "currentPage": 1,
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        links = PravoAdapter(http_client=client).discover_links(since=yesterday, until=DAY)
+    assert calls == [str(DAY), str(yesterday)]
+    assert len(links) == 1
+    assert links[0].published_on == DAY
+
+
+@pytest.mark.parametrize("unordered", [False, True])
+def test_pravo_ignored_date_filter_uses_ordered_boundary(unordered):
+    calls = []
+    newer = DAY + timedelta(days=1)
+    older = DAY - timedelta(days=1)
+
+    def handler(request):
+        ix = int(request.url.params["Index"])
+        calls.append(ix)
+        dates = {1: [newer, DAY], 2: [DAY, older]}[ix]
+        if unordered and ix == 2:
+            dates = [newer, older]
+        items = [{"eoNumber": f"000120261217{ix:02d}{i:02d}", "publishDateShort": d.isoformat(),
+                  "complexName": "Training document"} for i, d in enumerate(dates)]
+        return httpx.Response(200, json={"items": items, "itemsTotalCount": 1751111,
+                                         "pagesTotalCount": 17512, "currentPage": ix})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter = PravoAdapter(http_client=client)
+        if unordered:
+            with pytest.raises(SourceFetchError, match="not sorted"):
+                adapter.discover_links(since=DAY, until=DAY)
+        else:
+            links = adapter.discover_links(since=DAY, until=DAY)
+            assert calls == [1, 2]
+            assert len(links) == 2 and all(link.published_on == DAY for link in links)

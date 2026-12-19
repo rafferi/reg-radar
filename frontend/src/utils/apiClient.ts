@@ -10,13 +10,24 @@ export class ApiError extends Error {
   constructor(message: string, status: number) { super(message); this.status = status; }
 }
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  const response = await fetch(API_BASE + path, {
-    ...init, signal: init.signal ?? AbortSignal.timeout(20000),
-    headers: { Accept: 'application/json, text/markdown', ...init.headers },
-  });
+  const upload = path === '/regulations' && init.method === 'POST';
+  const timeout = AbortSignal.timeout(upload ? 300000 : 20000);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  let response: Response;
+  try {
+    response = await fetch(API_BASE + path, {
+      ...init, signal,
+      headers: { Accept: 'application/json, text/markdown', ...init.headers },
+    });
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    if (timeout.aborted) throw new ApiError(upload ? 'Истекло время индексации. Проверьте список версий и журнал API: при первой загрузке скачивается модель ONNX.' : 'API не ответил вовремя. Проверьте состояние сервера.', 504);
+    throw new ApiError('Нет соединения с API. Проверьте запуск бэкенда (docker compose ps) и доступность /api/health.', 0);
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const message = typeof body?.error?.message === 'string' ? body.error.message :
+      [502, 503, 504].includes(response.status) ? 'API недоступен (' + response.status + '). Проверьте запуск бэкенда и /api/health.' :
       response.status === 404 ? 'Маршрут или запись недоступны (404)' :
       'Сервер вернул ошибку ' + response.status;
     throw new ApiError(message, response.status);
