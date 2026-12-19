@@ -14,6 +14,14 @@ from bs4 import BeautifulSoup
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from radar.ingest.pdf_ocr import (
+    PdfExtractionError,
+    damaged_text,
+    normalize_act_numbers,
+    recognize_pages,
+    usable_recognition,
+)
+
 _RUSSIAN_MONTHS: dict[str, int] = {
     "января": 1,
     "февраля": 2,
@@ -60,10 +68,6 @@ _TRACKING_QUERY_PARAMS = frozenset({
 
 # Теги, которые удаляем при извлечении основного текста из HTML
 _NOISE_TAGS = ("script", "style", "noscript", "svg", "iframe", "nav", "footer", "header")
-
-
-class PdfExtractionError(RuntimeError):
-    """Ошибка извлечения текста из PDF (битый файл или отсутствует текстовый слой)."""
 
 
 def normalize_text(text: str) -> str:
@@ -216,30 +220,39 @@ def extract_text_from_html(html: str) -> str:
 
 
 def extract_text_from_pdf(data: bytes) -> str:
-    """Извлечь текст из PDF с текстовым слоем.
-
-    Raises:
-        PdfExtractionError: если файл повреждён или не содержит текстового слоя (скан).
-    """
+    """Сохранить текст читаемых страниц и распознать только проблемные страницы."""
     if not data:
         raise PdfExtractionError("Пустой PDF-файл")
 
+    page_texts: list[str] = []
+    damaged: list[int] = []
     try:
         reader = PdfReader(BytesIO(data))
-    except (PdfReadError, Exception) as exc:
-        raise PdfExtractionError(f"Не удалось прочитать PDF: {exc}") from exc
-
-    page_texts: list[str] = []
-    for page in reader.pages:
-        try:
-            extracted = page.extract_text() or ""
-        except Exception as exc:
-            raise PdfExtractionError(f"Ошибка чтения страницы PDF: {exc}") from exc
-        cleaned = normalize_text(extracted)
-        if cleaned:
+        for index, page in enumerate(reader.pages):
+            try:
+                cleaned = normalize_text(page.extract_text() or "")
+            except (PdfReadError, ValueError, TypeError, LookupError):
+                # Повреждённый шрифт может мешать чтению видимой страницы.
+                cleaned = ""
+            # У скана иногда есть текстовый слой только с номером страницы.
+            number_only = (
+                cleaned.isdecimal() and "/Resources" in page and "/XObject" in page["/Resources"]
+            )
+            if damaged_text(cleaned) or number_only or (not cleaned and "/Contents" in page):
+                damaged.append(index)
             page_texts.append(cleaned)
+    except Exception as exc:
+        raise PdfExtractionError("Не удалось прочитать структуру PDF.") from exc
 
-    full_text = normalize_text("\n\n".join(page_texts))
+    if damaged:
+        recognized = recognize_pages(data, damaged)
+        for index, text in zip(damaged, recognized, strict=True):
+            text = normalize_text(text)
+            if not usable_recognition(page_texts[index], text):
+                raise PdfExtractionError(f"Не удалось достоверно прочитать страницу {index + 1} PDF.")
+            page_texts[index] = normalize_act_numbers(text)
+
+    full_text = "\n\n".join(text for text in page_texts if text)
     if not full_text:
         raise PdfExtractionError("PDF не содержит текстового слоя (вероятно, скан — требуется ручная проверка)")
     return full_text

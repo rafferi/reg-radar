@@ -1,3 +1,4 @@
+import { reportInline, reportSource } from './reportIntegrity';
 import type { Publication } from '../types/api';
 import { formatDate } from './format';
 
@@ -53,29 +54,31 @@ ${demo ? 'Учебные данные.' : 'Данные приложения.'}
   lines.push('');
 
   filtered.forEach((p) => {
-    lines.push(`### ${p.title}`);
+    lines.push(`### ${reportInline(p.title)}`);
     lines.push('');
-    lines.push(`- **Источник:** ${p.source_name}`);
+    lines.push(`- **Источник:** ${reportInline(p.source_name)}`);
     lines.push(`- **Дата публикации:** ${formatDate(p.published_on)}`);
     lines.push(`- **Редакция:** ${p.revision}`);
     lines.push(`- **Статус:** ${getStatusLabel(p)}`);
-    lines.push(`- **Ссылка:** ${p.source_url}`);
+    lines.push(`- **Версия регламента:** ${reportInline(p.regulation_version || "—")}`);
+    if (p.topic) lines.push(`- **Тема:** ${reportInline(p.topic)}`);
+    lines.push(`- **Ссылка:** ${reportSource(p.source_url) ?? 'Недоступна'}`);
     lines.push('');
 
-    if (p.reason) lines.push('**Причина:** ' + p.reason, '');
+    if (p.reason) lines.push('**Причина:** ' + reportInline(p.reason), '');
     if (p.summary) {
-      lines.push(`**Резюме:** ${p.summary}`);
+      lines.push(`**Резюме:** ${reportInline(p.summary)}`);
       lines.push('');
     }
 
     if (p.matches.length > 0) {
-      lines.push(`**Затронутые пункты регламента** (версия ${p.regulation_version}):`);
+      lines.push(`**Затронутые пункты регламента** (версия ${reportInline(p.regulation_version)}):`);
       lines.push('');
       p.matches.forEach((m) => {
-        lines.push(`- **Пункт ${m.clause_id}** — ${m.process}`);
-        lines.push(`  - Из публикации: "${m.publication_quote}"`);
-        lines.push(`  - Из регламента: "${m.clause_quote}"`);
-        lines.push(`  - Действие: ${m.action}`);
+        lines.push(`- **Пункт ${reportInline(m.clause_id)}** — ${reportInline(m.process)}`);
+        lines.push(`  - Из публикации: "${reportInline(m.publication_quote)}"`);
+        lines.push(`  - Из регламента: "${reportInline(m.clause_quote)}"`);
+        lines.push(`  - Действие: ${reportInline(m.action)}`);
         lines.push('');
       });
     }

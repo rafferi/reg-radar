@@ -13,19 +13,32 @@ import threading
 from typing import Any, Protocol, TypeVar
 
 from gigachat import GigaChat
+from gigachat.exceptions import ResponseError
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
-from radar.core.config import Settings
 from radar.analysis.schemas import ClassificationDraft, MappingDraft
+from radar.core.config import Settings
 
-DEFAULT_GIGACHAT_MODEL = "GigaChat-2"
+DEFAULT_GIGACHAT_MODEL = "GigaChat-3-Ultra"
 
 _TModel = TypeVar("_TModel", bound=BaseModel)
 
 
 class LLMError(RuntimeError):
     """Ошибка вызова внешней языковой модели (сеть, тайм-аут, авторизация, сбой SDK)."""
+
+
+class LLMRateLimitError(LLMError):
+    """Сервис ограничил запросы (HTTP 429)."""
+
+
+class LLMFilteredError(LLMError):
+    """Провайдер не выдал ответ из-за фильтра содержимого."""
+
+
+class LLMTruncatedError(LLMError):
+    """Провайдер остановился на лимите длины ответа."""
 
 
 class LLMResponseFormatError(LLMError):
@@ -95,6 +108,11 @@ class GigaChatLLM:
     def model_name(self) -> str:
         return self._model
 
+    @property
+    def retry_after(self) -> int:
+        remaining = getattr(self._injected_client, "retry_after", 0)
+        return remaining if isinstance(remaining, int) and remaining > 0 else 0
+
     def classify(self, *, system_prompt: str, user_prompt: str) -> ClassificationDraft:
         return self._complete_structured(
             system_prompt=system_prompt,
@@ -122,7 +140,7 @@ class GigaChatLLM:
             return schema.model_validate(data)
         except ValidationError as exc:
             raise LLMResponseFormatError(
-                f"Ответ модели '{self._model}' не соответствует схеме {schema.__name__}: {exc}"
+                f"Ответ модели '{self._model}' не соответствует схеме {schema.__name__}."
             ) from exc
 
     def _call_chat(self, *, system_prompt: str, user_prompt: str) -> str:
@@ -152,17 +170,40 @@ class GigaChatLLM:
                         response = client.chat(payload)
             except LLMError:
                 raise
-            except Exception as exc:  # noqa: BLE001 — оборачиваем сбои сети/тайм-ауты/SDK
+            except ResponseError as exc:
+                # В строковое представление SDK входят тело ответа и заголовки,
+                # в том числе keep-alive с параметром timeout.
+                if exc.status_code == 429:
+                    raise LLMRateLimitError("GigaChat HTTP 429") from exc
+                raise LLMError(f"GigaChat HTTP {exc.status_code}") from exc
+            except Exception as exc:
                 raise LLMError(f"Ошибка вызова GigaChat ({self._model}): {exc}") from exc
 
         choices = getattr(response, "choices", None)
         if not choices:
             raise LLMResponseFormatError(f"Модель '{self._model}' вернула пустой список choices.")
+        finish = getattr(choices[0], "finish_reason", None)
+        finish = getattr(finish, "value", finish)
+        if finish in ("blacklist", "content_filter"):
+            raise LLMFilteredError("Сработал фильтр содержимого GigaChat.")
+        if finish == "length":
+            raise LLMTruncatedError("GigaChat остановил генерацию на лимите длины.")
         message = getattr(choices[0], "message", None)
         content = getattr(message, "content", None)
         if not isinstance(content, str) or not content.strip():
             raise LLMResponseFormatError(f"Модель '{self._model}' вернула пустой текст ответа.")
         return content
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise LLMResponseFormatError("В ответе модели повторяются ключи JSON.")
+    return result
+
+
+def _invalid_constant(value: str) -> None:
+    raise LLMResponseFormatError("В ответе модели недопустимое числовое значение.")
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -176,36 +217,23 @@ def extract_json_object(raw_text: str) -> dict[str, Any]:
     if not cleaned:
         raise LLMResponseFormatError("Ответ модели пуст — ожидался JSON-объект.")
 
-    # 1. Прямая попытка разобрать весь ответ целиком.
-    try:
-        parsed = json.loads(cleaned)
-    except json.JSONDecodeError:
-        parsed = None
-
-    if parsed is not None:
-        if isinstance(parsed, dict):
-            return parsed
-        raise LLMResponseFormatError(
-            f"Ожидался JSON-объект (dict), получен тип {type(parsed).__name__}."
-        )
-
-    # 2. Разбираем первый объект, включая ответы с текстовым обрамлением или Markdown-блоком.
-    decoder = json.JSONDecoder()
+    # Допускаем текстовое обрамление, но не извлекаем элемент из массива.
+    decoder = json.JSONDecoder(object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
     first_brace = cleaned.find("{")
-    if first_brace == -1:
+    if first_brace == -1 or "[" in cleaned[:first_brace]:
         raise LLMResponseFormatError("В ответе модели не найден JSON-объект.")
 
     try:
         decoded, end_pos = decoder.raw_decode(cleaned, first_brace)
-    except json.JSONDecodeError as exc:
-        raise LLMResponseFormatError(f"Не удалось разобрать JSON из ответа модели: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise LLMResponseFormatError("Не удалось разобрать JSON из ответа модели.") from exc
 
     if not isinstance(decoded, dict):
         raise LLMResponseFormatError("Ожидался JSON-объект (dict).")
 
     # Проверяем, что после объекта нет второго JSON-объекта (признак неоднозначного ответа).
     trailing = cleaned[end_pos:].strip()
-    if "{" in trailing:
+    if any(char in trailing for char in "{}[]"):
         raise LLMResponseFormatError("В ответе модели найдено несколько JSON-объектов.")
 
     return decoded

@@ -35,6 +35,7 @@ export function usePublications() {
 
 export function usePublication(id?: string, revision?: string, version?: string) {
   const demo = isDemo();
+  const [reload, setReload] = useState(0);
   const [publication, setPublication] = useState<Publication>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(!demo);
@@ -53,6 +54,6 @@ export function usePublication(id?: string, revision?: string, version?: string)
     void refresh();
     const timer = setInterval(refresh, 15000);
     return () => { alive = false; clearInterval(timer); };
-  }, [id, demo, revision, version]);
-  return { publication: demo ? mockPublications.find(p => p.id === id) : publication?.id === id ? publication : undefined, loading, error };
+  }, [id, demo, revision, version, reload]);
+  return { refresh: () => setReload(v => v + 1), publication: demo ? mockPublications.find(p => p.id === id) : publication?.id === id ? publication : undefined, loading, error };
 }

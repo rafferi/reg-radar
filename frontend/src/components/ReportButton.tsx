@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Download, Calendar, CheckCircle2 } from 'lucide-react';
+import { Download, Printer, CheckCircle2 } from 'lucide-react';
 import type { Publication } from '../types/api';
 import { api, errorText, isDemo } from '../utils/apiClient';
 import { buildReportMarkdown } from '../utils/report';
+import { downloadDocx, printReport } from '../utils/reportExport';
 
 interface ReportButtonProps {
   publications: Publication[];
@@ -52,130 +53,37 @@ export default function ReportButton({ publications }: ReportButtonProps) {
     (p) => p.from === fromDate && p.to === toDate,
   );
 
-  const handleDownload = async () => {
+  const handleDownload = async (format: 'docx' | 'pdf') => {
     if (!validRange) return;
     setBusy(true); setError(''); setDownloaded(false);
     try {
-    const blob = isDemo() ? new Blob([buildReportMarkdown(publications, fromDate, toDate)], { type: 'text/markdown;charset=utf-8' }) : await api.report(fromDate, toDate);
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `reg-radar-сводка-${fromDate}-${toDate}.md`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+      const markdown = isDemo() ? buildReportMarkdown(publications, fromDate, toDate) : await (await api.report(fromDate, toDate)).text();
+      if (format === 'pdf') {
+        printReport(markdown);
+      } else {
+        downloadDocx(markdown, `reg-radar-${fromDate}-${toDate}`);
+      }
 
     setDownloaded(true);
     setTimeout(() => setDownloaded(false), 3000);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 
-  return (
-    <div className="glass-card" style={{ padding: '20px' }}>
-      {/* Заголовок */}
-      <div className="flex items-center gap-2">
-        <Calendar size={16} className="text-primary" />
-        <h3 className="text-main font-semibold" style={{ fontSize: '14px' }}>
-          Сводка за период
-        </h3>
-      </div>
-
-      {/* Ряд пресетов */}
-      <div className="flex flex-wrap gap-2" style={{ marginTop: '12px' }}>
-        {presets.map((preset) => {
-          const isActive = activePreset?.label === preset.label;
-          return (
-            <button
-              key={preset.label}
-              onClick={() => {
-                setFromDate(preset.from);
-                setToDate(preset.to);
-              }}
-              className={`rounded-full cursor-pointer transition-all duration-150 ${
-                isActive
-                  ? 'bg-primary text-white'
-                  : 'bg-white/40 text-main border border-white/50 hover:bg-white/70'
-              }`}
-              style={{
-                padding: '6px 14px',
-                fontSize: '12px',
-                fontWeight: 500,
-                boxShadow: isActive
-                  ? '0 4px 12px rgba(124, 92, 252, 0.35)'
-                  : 'none',
-              }}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Ряд с input-ами */}
-      <div
-        className="flex flex-col gap-2 sm:flex-row"
-        style={{ marginTop: '12px', alignItems: 'flex-end' }}
-      >
-        <label className="flex flex-col flex-1">
-          <span
-            className="text-secondary"
-            style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}
-          >
-            С
-          </span>
-          <input
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className="glass-input"
-          />
-        </label>
-        <label className="flex flex-col flex-1">
-          <span
-            className="text-secondary"
-            style={{ fontSize: '11px', display: 'block', marginBottom: '4px' }}
-          >
-            По
-          </span>
-          <input
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className="glass-input"
-          />
-        </label>
-      </div>
-      {!validRange && (
-        <p role="alert" className="text-error mt-2 text-sm">
-          Укажите обе даты. Дата начала должна быть не позже даты окончания.
-        </p>
-      )}
-
-      {/* Кнопка скачивания */}
-      <button
-        onClick={handleDownload}
-        disabled={!validRange || busy}
-        className="glass-button-primary inline-flex items-center justify-center gap-2"
-        style={{ marginTop: '12px', width: '100%' }}
-      >
-        <Download size={16} />
-        {busy ? 'Загрузка…' : 'Скачать сводку (Markdown)'}
-      </button>
-
-      {/* Сообщение об успехе */}
-      {error && <p role="alert" className="text-error mt-2">{error}</p>}
-      {downloaded && (
-        <div role="status" className="flex items-center gap-2" style={{ marginTop: '12px' }}>
-          <CheckCircle2 size={16} className="text-success" />
-          <span
-            className="text-success"
-            style={{ fontSize: '13px', fontWeight: 500 }}
-          >
-            Сводка готова
-          </span>
-        </div>
-      )}
+  return <section className="panel report-panel">
+    <div className="panel-heading"><h2>Сводка за период</h2></div>
+    <div className="filter-buttons report-presets" role="group" aria-label="Период отчёта">
+      {presets.map(p=><button key={p.label} aria-pressed={activePreset?.label===p.label} onClick={()=>{setFromDate(p.from);setToDate(p.to);}}>{p.label}</button>)}
     </div>
-  );
+    <div className="report-dates">
+      <label>С<input type="date" value={fromDate} onChange={e=>setFromDate(e.target.value)}/></label>
+      <label>По<input type="date" value={toDate} onChange={e=>setToDate(e.target.value)}/></label>
+    </div>
+    {!validRange && <p role="alert" className="report-status text-error">Укажите обе даты. Дата начала должна быть не позже даты окончания.</p>}
+    <div className="report-actions">
+      <button onClick={()=>handleDownload('docx')} disabled={!validRange||busy} className="glass-button-primary"><Download size={16}/>{busy?'Подготовка…':'Скачать сводку (Word)'}</button>
+      <button onClick={()=>handleDownload('pdf')} disabled={!validRange||busy} className="glass-button-secondary"><Printer size={16}/>Печать / сохранить PDF</button>
+    </div>
+    {error && <p role="alert" className="report-status text-error">{error}</p>}
+    {downloaded && <p role="status" className="report-status text-success flex items-center gap-2"><CheckCircle2 size={16}/>Сводка готова</p>}
+  </section>;
 }

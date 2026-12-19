@@ -51,8 +51,14 @@ class IngestService:
         При сетевом или HTTP-сбое фиксирует ошибку попытки в таблице `ingest_attempts`
         отдельно от истории редакций и пробрасывает `SourceFetchError`.
         """
+        fetched = self._fetch(url, external_id=external_id, title=title, published_on=published_on)
+        return self.ingest_fetched(fetched)
+
+    def _fetch(
+        self, url: str, *, external_id: str | None, title: str | None, published_on: date | None,
+    ) -> FetchedPublication:
         try:
-            fetched = self._adapter.fetch_publication(
+            return self._adapter.fetch_publication(
                 url,
                 external_id=external_id,
                 title=title,
@@ -66,7 +72,6 @@ class IngestService:
                 error_message=str(exc),
             )
             raise
-        return self.ingest_fetched(fetched)
 
     def run_section(
         self,
@@ -81,7 +86,10 @@ class IngestService:
         а обход остальных документов продолжается.
         """
         started_at = datetime.now(UTC)
-        links = self._adapter.discover_links(since=since, until=until, limit=limit)
+        # Some listings have no date. Apply the limit after checking the
+        # actual publication, before inserting anything or calling the LLM.
+        dated = since is not None or until is not None
+        links = self._adapter.discover_links(since=since, until=until, limit=None if dated else limit)
 
         results: list[IngestItemResult] = []
         created_count = 0
@@ -90,15 +98,24 @@ class IngestService:
         error_count = 0
 
         for link in links:
+            if limit is not None and len(results) >= limit:
+                break
             try:
-                item_result, _ = self.ingest_url(
+                fetched = self._fetch(
                     link.url,
                     external_id=link.external_id,
                     title=link.title,
                     published_on=link.published_on,
                 )
+                if dated and (
+                    fetched.published_on is None
+                    or (since is not None and fetched.published_on < since)
+                    or (until is not None and fetched.published_on > until)
+                ):
+                    continue
+                item_result, _ = self.ingest_fetched(fetched)
             except SourceFetchError as exc:
-                # Ошибка попытки уже зафиксирована в ingest_url
+                # Ошибка попытки уже зафиксирована в _fetch
                 error_count += 1
                 results.append(
                     IngestItemResult(
@@ -142,7 +159,7 @@ class IngestService:
             source=self._adapter.source_code,
             started_at=started_at,
             finished_at=finished_at,
-            total_seen=len(links),
+            total_seen=len(results),
             created_count=created_count,
             new_revision_count=new_revision_count,
             unchanged_count=unchanged_count,
