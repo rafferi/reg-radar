@@ -42,7 +42,7 @@ export default function DetailPage() {
       </div>
       {error && <p role="alert" className="text-error mb-3">{error}</p>}
       <div className="actions">
-        <a className="glass-button-primary" href={publication.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={16}/>{isDemo()?'Открыть учебную ссылку':'Открыть оригинал'}</a>
+        {isDemo() ? <span className="muted text-xs">Учебная публикация — оригинала нет</span> : <a className="glass-button-primary" href={publication.source_url} target="_blank" rel="noopener noreferrer"><ExternalLink size={16}/>Открыть оригинал</a>}
         <button onClick={()=>exportSingle('docx')} className="glass-button-secondary"><Download size={16}/>Скачать сводку по документу (Word)</button>
         <button onClick={()=>exportSingle('pdf')} className="glass-button-secondary"><Printer size={16}/>Печать / сохранить PDF</button>
       </div>

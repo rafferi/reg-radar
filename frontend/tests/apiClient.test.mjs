@@ -52,3 +52,12 @@ test('reject HTML fallback and download Markdown', async t => {
   await assert.rejects(api.publications(), /формат/);
   assert.equal(await (await api.report('2026-12-01','2026-12-18')).text(), '# Отчёт');
 });
+
+test('network errors explain backend connectivity without demo fallback', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('Failed to fetch'); });
+  await assert.rejects(api.publications(), e => e instanceof ApiError && e.status === 0 && e.message.includes('/api/health'));
+});
+test('proxy failures explain backend connectivity', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('<html>Bad Gateway</html>', {status:502}));
+  await assert.rejects(api.regulations(), e => e.status === 502 && e.message.includes('/api/health'));
+});

@@ -53,3 +53,45 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm run build
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Start clean PostgreSQL, API and frontend
+        run: docker compose up -d --build --wait --wait-timeout 180 postgres api frontend
+      - name: Verify real API through frontend proxy
+        run: |
+          python - <<'PY'
+          import json
+          from urllib.request import urlopen
+          from urllib.error import HTTPError
+          for base in ["http://127.0.0.1:8000", "http://127.0.0.1:5173/api"]:
+              for route in ["/health", "/publications", "/sources/status", "/regulations", "/notifications", "/settings", "/profile"]:
+                  with urlopen(base + route, timeout=15) as response:
+                      data = json.load(response)
+                      if route == "/health":
+                          assert data["status"] == "ok"
+                      elif route in ("/publications", "/sources/status", "/regulations", "/notifications"):
+                          assert isinstance(data, list)
+                      else:
+                          assert isinstance(data, dict)
+                  print("OK", base + route)
+          from urllib.request import Request
+          try:
+              urlopen(Request("http://127.0.0.1:5173/api/regulations", data=b"", method="POST"), timeout=15)
+          except HTTPError as exc:
+              assert exc.code == 422
+          else:
+              raise AssertionError("Missing regulation payload should return 422")
+          PY
+      - name: Service diagnostics
+        if: always()
+        run: |
+          docker compose ps
+          docker compose logs --tail=100 postgres api frontend
+      - name: Stop containers
+        if: always()
+        run: docker compose down -v
